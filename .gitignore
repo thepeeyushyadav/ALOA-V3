@@ -35,6 +35,9 @@ Thumb.db
 
 # Test data and personal profiles
 features/feature_9/profiles/
+features/feature_9/output/
+features/feature_10/cache/
+backend/outputs/
 
 # Distribution and agent build artifacts
 dist/

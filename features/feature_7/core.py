@@ -23,17 +23,22 @@ import re
 import difflib
 
 from features.feature_6.core import scan_source_files, SOURCE_EXTENSIONS, SKIP_DIRS
+from features.ai_router import (
+    call_feature as _router_call_feature,
+    get_keys as _router_get_keys,
+)
 
 
 # ──────────────────────────────────────────────────────────
-# AI API Configuration (Bedrock Primary → OpenRouter Fallback)
+# AI API Configuration (Bedrock Optional → Multi-Key Multi-Provider Rotation)
 # ──────────────────────────────────────────────────────────
 
 BEDROCK_API_KEY = os.environ.get("BEDROCK_API_KEY", "")
 BEDROCK_REGION = "ap-southeast-2"
 BEDROCK_MODEL_ID = "anthropic.claude-3-5-sonnet-20241022-v2:0"
 
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+_or_pool = _router_get_keys("openrouter", limit=5)
+OPENROUTER_API_KEY = _or_pool[0] if _or_pool else os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = "openrouter/auto"
 
 
@@ -61,44 +66,48 @@ def _call_bedrock(messages, system_prompt):
 
 
 def _call_openrouter(messages, system_prompt):
-    """Fallback: Calls Claude via OpenRouter (OpenAI-compatible API)."""
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://aloa-agent.local",
-        "X-Title": "ALOA Cloud Healer",
-    }
-    openai_messages = [{"role": "system", "content": system_prompt}] + messages
-    body = json.dumps({
-        "model": OPENROUTER_MODEL,
-        "messages": openai_messages,
-        "max_tokens": 4096,
-    }).encode("utf-8")
-
-    req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
-        data=body, headers=headers, method='POST'
+    """Fallback: Calls AI router starting with OpenRouter (5 keys) then failover pool."""
+    return _router_call_feature(
+        "feature_7",
+        messages,
+        system_prompt=system_prompt,
+        extra_keys_by_provider={"openrouter": [OPENROUTER_API_KEY]} if OPENROUTER_API_KEY else None,
+        max_tokens=4096,
+        temperature=0.2,
+        timeout=120,
+        title="ALOA Cloud Healer",
     )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        result = json.loads(resp.read().decode('utf-8'))
-        return result['choices'][0]['message']['content']
 
 
 def call_ai(messages, system_prompt):
     """
     Smart AI caller with multi-turn messages support.
-    Tries Bedrock first, falls back to OpenRouter.
+    Tries Bedrock first (if BEDROCK_API_KEY is set), then cycles across
+    Gemini (5) -> OpenRouter (5) -> Groq (5) -> Cohere (5) -> Mistral (5).
     """
     bedrock_error = None
-    try:
-        return _call_bedrock(messages, system_prompt)
-    except Exception as e:
-        bedrock_error = str(e)
+    bedrock_key = os.environ.get("BEDROCK_API_KEY", "") or BEDROCK_API_KEY
+    if bedrock_key and not bedrock_key.lower().startswith("your_"):
+        try:
+            return _call_bedrock(messages, system_prompt)
+        except Exception as e:
+            bedrock_error = str(e)
 
     try:
-        return _call_openrouter(messages, system_prompt)
+        return _router_call_feature(
+            "feature_7",
+            messages,
+            system_prompt=system_prompt,
+            extra_keys_by_provider={"openrouter": [OPENROUTER_API_KEY]} if OPENROUTER_API_KEY else None,
+            max_tokens=4096,
+            temperature=0.2,
+            timeout=120,
+            title="ALOA Cloud Healer",
+        )
     except Exception as e:
-        raise ConnectionError(f"Both AI backends failed.\n  Bedrock: {bedrock_error}\n  OpenRouter: {e}")
+        raise ConnectionError(
+            f"Both AI backends failed.\n  Bedrock: {bedrock_error or 'not configured'}\n  Router: {e}"
+        )
 
 
 # ══════════════════════════════════════════════════════════

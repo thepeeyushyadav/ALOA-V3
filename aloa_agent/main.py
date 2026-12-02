@@ -16,12 +16,13 @@ DEFAULT_PROD_URL = "wss://api.aloav3.com/ws/agent"
 DEFAULT_DEV_URL = "ws://localhost:8000/ws/agent"
 
 def main():
+    default_ws = DEFAULT_PROD_URL if getattr(sys, "frozen", False) else DEFAULT_DEV_URL
     parser = argparse.ArgumentParser(description="ALOA V3 Windows Companion Agent")
     parser.add_argument(
         "--server",
         type=str,
-        default=os.environ.get("ALOA_SERVER_URL", DEFAULT_DEV_URL),
-        help=f"Backend WebSocket URL (default: {DEFAULT_DEV_URL})"
+        default=os.environ.get("ALOA_SERVER_URL", default_ws),
+        help=f"Backend WebSocket URL (default: {default_ws})"
     )
     parser.add_argument(
         "--no-ui",

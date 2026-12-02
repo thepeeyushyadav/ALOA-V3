@@ -13,11 +13,13 @@ import asyncio
 import logging
 import platform
 import websockets
-from typing import Optional, Callable
+from urllib.parse import urlparse
+from typing import Optional, Callable, Set
 from aloa_agent.actions import (
     handle_app_install,
     handle_app_uninstall,
     handle_app_launch,
+    handle_app_close,
     handle_system_metrics,
     handle_system_cleanup,
     handle_process_kill,
@@ -26,22 +28,41 @@ from aloa_agent.actions import (
     handle_code_healer_run,
     handle_code_healer_apply,
     handle_code_healer_read_file,
+    handle_exam_pilot_start,
+    handle_exam_pilot_stop,
+    handle_exam_pilot_status,
+    handle_exam_pilot_solve_once,
+    handle_auto_deploy_scan,
+    handle_auto_deploy_push_local,
 )
 
 logger = logging.getLogger("aloa.agent_client")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
+def _ws_url_to_http_base(ws_url: str) -> str:
+    """Convert Companion WebSocket URL (ws/wss) to backend HTTP(S) base URL."""
+    parsed = urlparse((ws_url or "").strip())
+    if not parsed.netloc:
+        return ""
+    scheme = "https" if parsed.scheme == "wss" else "http"
+    return f"{scheme}://{parsed.netloc}"
+
+
 class AgentClient:
     def __init__(self, server_url: str, ui=None):
         self.server_url = server_url
+        self.api_base_url = _ws_url_to_http_base(server_url)
         self.ui = ui
         self.running = True
         self.agent_id: Optional[str] = None
         self.pairing_code: Optional[str] = None
         self.ws = None
+        self._tasks: Set[asyncio.Task] = set()
 
     def stop(self):
         self.running = False
+        for t in list(self._tasks):
+            t.cancel()
 
     async def run(self):
         """Persistent connection loop with exponential backoff."""
@@ -78,11 +99,13 @@ class AgentClient:
                             self.ui.set_pairing_code(self.pairing_code)
                             self.ui.log(f"Registered with cloud. Pairing Code: {self.pairing_code}")
 
-                    # 3. Message loop
+                    # 3. Message loop (concurrent dispatch so STOP/STATUS never block behind long actions)
                     async for message in ws:
                         if not self.running:
                             break
-                        await self._process_message(json.loads(message))
+                        task = asyncio.create_task(self._process_message_safe(message))
+                        self._tasks.add(task)
+                        task.add_done_callback(self._tasks.discard)
 
             except (websockets.ConnectionClosed, ConnectionRefusedError, socket.gaierror) as e:
                 logger.warning(f"Connection lost: {e}. Reconnecting in {delay}s...")
@@ -94,6 +117,14 @@ class AgentClient:
             except Exception as e:
                 logger.error(f"Unexpected client error: {e}")
                 await asyncio.sleep(delay)
+
+    async def _process_message_safe(self, raw_message: str):
+        try:
+            await self._process_message(json.loads(raw_message))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception(f"Failed processing agent message: {exc}")
 
     async def _process_message(self, data: dict):
         """Handle incoming command messages from cloud."""
@@ -155,6 +186,9 @@ class AgentClient:
                     return handle_app_install(payload)
                 elif action_type == "uninstall":
                     return handle_app_uninstall(payload)
+                elif action_type == "close":
+                    return handle_app_close(payload)
+                return {"success": False, "error": f"Unsupported app action: {action_type}"}
 
             # 4. System Cleanup (Clearing temp / recycle bin)
             elif action in ("SYSTEM_CLEANUP", "CLEANUP"):
@@ -211,6 +245,52 @@ class AgentClient:
             # 9. Code Healer - Read File for Diff
             elif action in ("CODE_HEALER_READ_FILE", "CH_READ_FILE"):
                 return handle_code_healer_read_file(payload)
+
+            # 10. Exam Pilot - Autonomous Quiz Solver
+            elif action == "EXAM_PILOT_START":
+                if self.ui:
+                    approved = self.ui.ask_approval(
+                        "Exam Pilot Autopilot",
+                        "ALOA Web requested to start Exam Pilot screen scan & auto-click loop."
+                    )
+                    if not approved:
+                        return {"success": False, "error": "Exam Pilot start denied by local user."}
+                enriched = {
+                    **payload,
+                    "api_base_url": payload.get("api_base_url") or self.api_base_url,
+                    "agent_id": payload.get("agent_id") or self.agent_id,
+                }
+                return handle_exam_pilot_start(enriched)
+
+            elif action == "EXAM_PILOT_STOP":
+                return handle_exam_pilot_stop(payload)
+
+            elif action == "EXAM_PILOT_STATUS":
+                return handle_exam_pilot_status(payload)
+
+            elif action == "EXAM_PILOT_SOLVE_ONCE":
+                enriched = {
+                    **payload,
+                    "api_base_url": payload.get("api_base_url") or self.api_base_url,
+                    "agent_id": payload.get("agent_id") or self.agent_id,
+                }
+                return handle_exam_pilot_solve_once(enriched)
+
+            # 11. Auto Deployer — Scan & Push (Requires local consent before Git push)
+            elif action in ("AUTO_DEPLOY_SCAN", "AUTO_DEPLOYER_SCAN"):
+                return handle_auto_deploy_scan(payload)
+
+            elif action in ("AUTO_DEPLOY_PUSH", "AUTO_DEPLOYER_PUSH"):
+                repo_name = payload.get("repo_name", "")
+                folder = payload.get("folder", "")
+                if self.ui:
+                    approved = self.ui.ask_approval(
+                        "Auto Deployer Git Push",
+                        f"ALOA Web requested to push folder:\n'{folder}'\nto GitHub repository '{repo_name}'."
+                    )
+                    if not approved:
+                        return {"success": False, "error": "Auto Deployer push was denied by the local user."}
+                return handle_auto_deploy_push_local(payload)
 
             else:
                 return {"success": False, "error": f"Unknown or unsupported local action: {action}"}

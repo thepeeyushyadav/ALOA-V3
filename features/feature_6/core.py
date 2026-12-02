@@ -19,19 +19,27 @@ except ImportError as e:
     print("Run: pip install google-generativeai")
     sys.exit()
 
-# ──────────────────────────────────────────────────────────
-# API Keys — Split by Purpose
-# ──────────────────────────────────────────────────────────
-# Gemini keys for chat/init
-API_KEY_INIT = os.environ.get("GEMINI_API_KEY_1", "")
-API_KEY_CHAT = os.environ.get("GEMINI_API_KEY_2", "")
+from features.ai_router import (
+    GEMINI_MODELS as _ROUTER_GEMINI_MODELS,
+    call_feature as _router_call_feature,
+    call_with_failover as _router_call_with_failover,
+    get_keys as _router_get_keys,
+)
 
-# OpenRouter API key — UNLIMITED, used for error fixing & fallback
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+# ──────────────────────────────────────────────────────────
+# API Keys — Unified Pool Rotation + Multi-Provider Fallback
+# ──────────────────────────────────────────────────────────
+_gemini_pool = _router_get_keys("gemini", limit=5)
+_or_pool = _router_get_keys("openrouter", limit=5)
+
+API_KEY_INIT = _gemini_pool[0] if _gemini_pool else os.environ.get("GEMINI_API_KEY_1", "")
+API_KEY_CHAT = _gemini_pool[1] if len(_gemini_pool) > 1 else API_KEY_INIT
+
+OPENROUTER_API_KEY = _or_pool[0] if _or_pool else os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = "openrouter/auto"  # Auto-selects best available model
 
-# Configure Gemini with init key
-GEMINI_MODELS = ["gemini-3.6-flash"]
+# Verified Gemini models
+GEMINI_MODELS = list(_ROUTER_GEMINI_MODELS)
 
 # ──────────────────────────────────────────────────────────
 # File extensions recognized as source code
@@ -159,13 +167,16 @@ def auto_detect_run_command(folder_path, source_files, proj_type, default_run_cm
             try:
                 with open(pkg_path, 'r', encoding='utf-8') as pf:
                     pkg = json.load(pf)
-                if pkg.get('scripts', {}).get('start'):
+                scripts = pkg.get('scripts', {}) or {}
+                if scripts.get('start'):
                     return 'npm start', entry
-                elif pkg.get('main') and not entry:
+                if scripts.get('dev'):
+                    return 'npm run dev', entry
+                if pkg.get('main') and not entry:
                     main_file = os.path.join(folder_path, pkg['main'])
                     if os.path.isfile(main_file):
                         entry = main_file
-            except:
+            except Exception:
                 pass
 
     if default_run_cmd and '{entry}' in default_run_cmd and entry:
@@ -235,14 +246,28 @@ def detect_errors_in_output(stdout, stderr):
     if not combined:
         return False, ""
 
-    # Check stderr first — if it has real content, it's likely an error
+    # Check stderr first — skip benign INFO/WARNING/startup notices if no real error marker exists
     if stderr.strip():
-        noise_patterns = ['npm warn', 'deprecation', 'experimentalwarning', 'debugger listening']
-        is_just_noise = all(
-            line.strip() == '' or any(noise in line.lower() for noise in noise_patterns)
-            for line in stderr.strip().split('\n')
+        noise_patterns = (
+            'npm warn',
+            'npm notice',
+            'deprecation',
+            'experimentalwarning',
+            'debugger listening',
+            'info:',
+            'started server process',
+            'waiting for application startup',
+            'application startup complete',
+            'uvicorn running on',
+            'development server',
+            'watching for file changes',
+            'ready in ',
+            '[dotenv',
         )
-        if not is_just_noise:
+        non_empty_lines = [line.strip() for line in stderr.strip().split('\n') if line.strip()]
+        is_just_noise = all(any(noise in line.lower() for noise in noise_patterns) for line in non_empty_lines)
+        has_critical_in_stderr = any(p in stderr for p in CRITICAL_ERROR_PATTERNS)
+        if has_critical_in_stderr or not is_just_noise:
             return True, stderr.strip()
 
     # Check critical patterns first — these are ALWAYS errors, no false-positive check
@@ -415,18 +440,31 @@ def read_file_safe(filepath, max_chars=10000):
         return None
 
 
-def build_project_context(folder_path, source_files, max_total_chars=80000):
+def _safe_relpath(file_entry, folder_path):
+    """Return a normalized relative path whether `file_entry` is already relative or absolute."""
+    if not file_entry:
+        return ""
+    if not os.path.isabs(file_entry):
+        return os.path.normpath(file_entry)
+    try:
+        return os.path.relpath(file_entry, folder_path)
+    except ValueError:
+        return os.path.basename(file_entry)
+
+
+def build_project_context(folder_path, source_files, max_total_chars=80000, preloaded_contents=None):
     """
-    Build a complete project context string from source files.
+    Build a complete project context string from source files (or preloaded remote contents).
     This becomes the AI agent's "knowledge" of the project.
     """
     context_parts = []
     chars_used = 0
+    preloaded = preloaded_contents or {}
 
     # Build file tree first
     tree_lines = ["PROJECT FILE TREE:"]
     for f in source_files:
-        rel = os.path.relpath(f, folder_path)
+        rel = _safe_relpath(f, folder_path)
         tree_lines.append(f"  📄 {rel}")
     tree_str = "\n".join(tree_lines)
     context_parts.append(tree_str)
@@ -438,9 +476,13 @@ def build_project_context(folder_path, source_files, max_total_chars=80000):
         if chars_used >= max_total_chars:
             context_parts.append(f"\n[... {len(source_files)} total files, truncated for context limit ...]")
             break
-        content = read_file_safe(f, max_chars=8000)
+        rel = _safe_relpath(f, folder_path)
+        norm_key = rel.replace("\\", "/")
+        content = preloaded.get(rel) or preloaded.get(norm_key) or preloaded.get(f)
+        if content is None:
+            abs_path = f if os.path.isabs(f) else os.path.join(folder_path, f)
+            content = read_file_safe(abs_path, max_chars=8000)
         if content:
-            rel = os.path.relpath(f, folder_path)
             block = f"\n═══ FILE: {rel} ═══\n{content}\n═══ END: {rel} ═══\n"
             context_parts.append(block)
             chars_used += len(block)
@@ -458,19 +500,29 @@ class ALOAAgent:
     Maintains chat history and can diagnose/fix errors through conversation.
     """
 
-    def __init__(self, folder_path, source_files, proj_type, run_command):
+    def __init__(self, folder_path, source_files, proj_type, run_command, preloaded_contents=None):
         self.folder_path = folder_path
         self.source_files = source_files
         self.proj_type = proj_type
         self.run_command = run_command
+        self.preloaded_contents = dict(preloaded_contents or {})
         self.last_fix_file = None
         self.last_fix_code = None
 
-        # Build project context
-        self.project_context = build_project_context(folder_path, source_files)
+        self._rebuild_context()
+        self.model = None
+        self.chat = None
+        self.messages = []
+        self._init_chat()
 
-        # Store system prompt so we can rebuild the chat on key rotation
-        self.system_prompt = f"""You are ALOA, an Expert AI Coding Agent and Debugger. You are currently working on a {proj_type.upper()} project located at '{os.path.basename(folder_path)}'.
+    def _rebuild_context(self):
+        """Build or refresh project context and system prompt (called on load and after applying a fix)."""
+        self.project_context = build_project_context(
+            self.folder_path,
+            self.source_files,
+            preloaded_contents=self.preloaded_contents,
+        )
+        self.system_prompt = f"""You are ALOA, an Expert AI Coding Agent and Debugger. You are currently working on a {str(self.proj_type or 'unknown').upper()} project located at '{os.path.basename(self.folder_path)}'.
 
 You have FULL knowledge of every source file in this project. Here is the complete project:
 
@@ -494,12 +546,19 @@ FIXED_CODE:
 IMPORTANT RULES:
 - When fixing code, ALWAYS output the COMPLETE file content, never partial.
 - ALWAYS use the FIX_FILE and FIXED_CODE format when suggesting fixes.
+- Use the exact relative path shown in PROJECT FILE TREE after FIX_FILE:.
 - If you're not sure which file has the error, analyze the traceback carefully.
 - Be conversational and helpful, like a senior developer pair-programming.
 """
-        self.model = None
-        self.chat = None
-        self._init_chat()
+
+    def update_file_content(self, rel_path, new_content):
+        """Refresh cached source content in agent context after a fix is applied."""
+        if not rel_path:
+            return
+        norm_rel = rel_path.replace("\\", "/")
+        self.preloaded_contents[rel_path] = new_content[:8000]
+        self.preloaded_contents[norm_rel] = new_content[:8000]
+        self._rebuild_context()
 
     def _init_chat(self, api_key=None):
         """Initialize (or re-initialize) the Gemini chat with a specific API key."""
@@ -507,6 +566,8 @@ IMPORTANT RULES:
         self.model = None
         self.chat = None
         self._active_key = key
+        if not key:
+            return
         
         try:
             client = genai.Client(api_key=key)
@@ -540,62 +601,61 @@ IMPORTANT RULES:
 
     def _call_openrouter(self, user_message):
         """
-        Call OpenRouter API (OpenAI-compatible) as a reliable fallback.
-        Uses urllib so no extra dependencies needed.
+        Call multi-key failover router (OpenRouter -> Gemini -> Groq -> Cohere -> Mistral).
+        Preserves full conversation history.
         """
         try:
-            headers = {
-                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://aloa-agent.local",
-                "X-Title": "ALOA Code Healer",
-            }
-            body = json.dumps({
-                "model": OPENROUTER_MODEL,
-                "messages": [
-                    {"role": "system", "content": self.system_prompt},
-                    {"role": "user", "content": user_message}
-                ],
-                "max_tokens": 4096,
-            }).encode('utf-8')
-
-            req = urllib.request.Request(
-                "https://openrouter.ai/api/v1/chat/completions",
-                data=body, headers=headers, method='POST'
+            msgs = list(self.messages) if self.messages else [{"role": "user", "content": user_message}]
+            return _router_call_with_failover(
+                [("openrouter", 5), ("gemini", 5), ("groq", 4), ("cohere", 3), ("mistral", 3)],
+                msgs,
+                system_prompt=self.system_prompt,
+                models_by_provider={"gemini": GEMINI_MODELS},
+                max_tokens=4096,
+                temperature=0.2,
+                timeout=60,
+                feature_name="feature_6_fix",
+                title="ALOA Code Healer",
             )
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                result = json.loads(resp.read().decode('utf-8'))
-                return result['choices'][0]['message']['content']
         except Exception as e:
             return f"AI ERROR: {str(e)}"
 
     def send_message(self, user_message, purpose='chat'):
         """
-        Send a message to the AI agent.
-        - 'fix' purpose: goes directly to OpenRouter (unlimited)
-        - 'chat' purpose: tries Gemini first, falls back to OpenRouter
+        Send a message to the AI agent using multi-key rotation across providers.
+        - 'fix' purpose: tries OpenRouter (5 keys) -> Gemini (5 keys) -> Groq (4 keys) -> Cohere (3 keys)
+        - 'chat' purpose: tries Gemini (5 keys) -> OpenRouter (5 keys) -> Groq (4 keys) -> Cohere (3 keys)
         """
-        # For error fixing: go straight to OpenRouter (no quota issues)
-        if purpose == 'fix':
-            return self._call_openrouter(user_message)
+        self.messages.append({"role": "user", "content": user_message})
 
-        # For chat: try Gemini first
-        if self.chat:
-            gemini_keys = [API_KEY_CHAT, API_KEY_INIT]
-            for key in gemini_keys:
-                if key != self._active_key:
-                    self._init_chat(api_key=key)
-                try:
-                    response = self.chat.send_message(user_message)
-                    return response.text
-                except Exception as e:
-                    if self._is_quota_error(e):
-                        continue  # Try next Gemini key
-                    else:
-                        break  # Non-quota error, fall through to OpenRouter
-
-        # Gemini failed — fall back to OpenRouter
-        return self._call_openrouter(user_message)
+        try:
+            if purpose == 'fix':
+                reply = _router_call_with_failover(
+                    [("openrouter", 5), ("gemini", 5), ("groq", 4), ("cohere", 3), ("mistral", 3)],
+                    self.messages,
+                    system_prompt=self.system_prompt,
+                    models_by_provider={"gemini": GEMINI_MODELS},
+                    max_tokens=4096,
+                    temperature=0.2,
+                    timeout=60,
+                    feature_name="feature_6_fix",
+                    title="ALOA Code Healer",
+                )
+            else:
+                reply = _router_call_feature(
+                    "feature_6",
+                    self.messages,
+                    system_prompt=self.system_prompt,
+                    models_by_provider={"gemini": GEMINI_MODELS},
+                    max_tokens=4096,
+                    temperature=0.2,
+                    timeout=60,
+                    title="ALOA Code Healer",
+                )
+            self.messages.append({"role": "assistant", "content": reply})
+            return reply
+        except Exception as e:
+            return f"AI ERROR: {str(e)}"
 
     def parse_fix_from_response(self, response_text):
         """
@@ -606,24 +666,33 @@ IMPORTANT RULES:
         fixed_code = None
 
         # Extract FIX_FILE
-        file_match = re.search(r"FIX_FILE:\s*(.+?)(?:\n|$)", response_text)
+        file_match = re.search(r"FIX_FILE:\s*(.+?)(?:\r?\n|$)", response_text or "")
         if file_match:
-            fix_file = file_match.group(1).strip().strip('`')
+            fix_file = file_match.group(1).strip().strip('`"\'')
+            if fix_file.startswith("./") or fix_file.startswith(".\\"):
+                fix_file = fix_file[2:]
 
         # Extract code from code block
-        code_match = re.search(r"FIXED_CODE:\s*```\w*\s*(.*?)\s*```", response_text, re.DOTALL)
+        code_match = re.search(r"FIXED_CODE:\s*```[^\r\n]*\r?\n(.*?)\r?\n?```", response_text or "", re.DOTALL)
         if code_match:
-            fixed_code = code_match.group(1).strip()
+            fixed_code = code_match.group(1).rstrip()
         else:
             # Fallback: any code block after FIX_FILE
-            code_match = re.search(r"```\w*\s*(.*?)\s*```", response_text, re.DOTALL)
+            code_match = re.search(r"```[^\r\n]*\r?\n(.*?)\r?\n?```", response_text or "", re.DOTALL)
             if code_match and fix_file:
-                fixed_code = code_match.group(1).strip()
+                fixed_code = code_match.group(1).rstrip()
 
-        if fix_file and fixed_code and len(fixed_code) > 5:
+        if fix_file and fixed_code and fixed_code.strip():
+            # Validate Python syntax before storing patch so broken AI output isn't applied
+            if fix_file.lower().endswith(".py"):
+                import ast
+                try:
+                    ast.parse(fixed_code)
+                except SyntaxError:
+                    return None, None
             self.last_fix_file = fix_file
-            self.last_fix_code = fixed_code
-            return fix_file, fixed_code
+            self.last_fix_code = fixed_code + "\n"
+            return self.last_fix_file, self.last_fix_code
 
         return None, None
 
@@ -655,6 +724,7 @@ IMPORTANT RULES:
                 shutil.copy2(target_abs, backup_path)
             with open(target_abs, 'w', encoding='utf-8') as f:
                 f.write(self.last_fix_code)
+            self.update_file_content(self.last_fix_file, self.last_fix_code)
             return True, f"Fixed '{self.last_fix_file}' successfully. Backup saved as .bak"
         except Exception as e:
             return False, str(e)

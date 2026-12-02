@@ -195,11 +195,23 @@ class AgentAppUI:
         event = threading.Event()
 
         def _ask():
+            if self.root:
+                try:
+                    self.root.deiconify()
+                    self.root.lift()
+                    self.root.attributes("-topmost", True)
+                except Exception:
+                    pass
             res = messagebox.askyesno(
                 f"ALOA Security Approval — {title}",
                 f"{message}\n\nDo you want to allow this operation on your laptop?",
                 parent=self.root
             )
+            if self.root:
+                try:
+                    self.root.attributes("-topmost", False)
+                except Exception:
+                    pass
             result[0] = res
             event.set()
 

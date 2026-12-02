@@ -17,72 +17,59 @@ import json
 import urllib.request
 import urllib.error
 
+from features.ai_router import (
+    GROQ_MODELS as _ROUTER_GROQ_MODELS,
+    call_feature as _router_call_feature,
+    get_keys as _router_get_keys,
+)
+
 class DualModelChain:
     def __init__(self, groq_chain, system_prompt):
         self.groq_chain = groq_chain
         self.system_prompt = system_prompt
         
     def invoke(self, inputs):
-        try:
-            if self.groq_chain:
+        user_input = inputs.get("input", "") if isinstance(inputs, dict) else str(inputs)
+        if self.groq_chain:
+            try:
                 return self.groq_chain.invoke(inputs)
-        except Exception as e:
-            err_str = str(e).lower()
-            if "403" in err_str or "429" in err_str or "access denied" in err_str:
-                print(f"\n  [App Manager] Groq API blocked by Network. Falling back to OpenRouter...")
-                return self.openrouter_fallback(inputs)
-            else:
-                print(f"\n  [App Manager] Groq Error: {e}. Falling back to OpenRouter...")
-                return self.openrouter_fallback(inputs)
-        return self.openrouter_fallback(inputs)
+            except Exception as e:
+                print(f"\n  [App Manager] Primary Groq error: {e}. Cycling keys / failing over...")
+
+        return _router_call_feature(
+            "feature_1",
+            user_input,
+            system_prompt=self.system_prompt,
+            temperature=0.0,
+            max_tokens=512,
+            timeout=30,
+            title="ALOA App Manager",
+        )
 
     def openrouter_fallback(self, inputs):
-        user_input = inputs.get("input", "")
-        key = os.environ.get("OPENROUTER_API_KEY", "")
-        if not key:
-            raise RuntimeError("OPENROUTER_API_KEY missing. Cannot fallback.")
-            
-        headers = {
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://aloa.local",
-            "X-Title": "ALOA App Manager",
-        }
-        body = json.dumps({
-            "model": "openrouter/auto",
-            "messages": [
-                {"role": "system", "content": self.system_prompt},
-                {"role": "user", "content": user_input}
-            ],
-            "temperature": 0
-        }).encode('utf-8')
-
-        req = urllib.request.Request(
-            "https://openrouter.ai/api/v1/chat/completions",
-            data=body, headers=headers, method='POST'
+        user_input = inputs.get("input", "") if isinstance(inputs, dict) else str(inputs)
+        return _router_call_feature(
+            "feature_1",
+            user_input,
+            system_prompt=self.system_prompt,
+            temperature=0.0,
+            max_tokens=512,
+            timeout=30,
+            title="ALOA App Manager",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                result = json.loads(resp.read().decode('utf-8'))
-                return result['choices'][0]['message']['content']
-        except urllib.error.HTTPError as e:
-            err_msg = e.read().decode('utf-8')
-            raise RuntimeError(f"OpenRouter Fallback Failed (HTTP {e.code}): {err_msg}")
-        except Exception as e:
-            raise RuntimeError(f"OpenRouter Fallback also failed: {e}")
 
 # ============================================================
 # 1. AI Setup — Groq (no local server required)
 #    Free API key from: https://console.groq.com
-#    Set env var: GROQ_API_KEY=your_key
-#    Or paste your key below (less secure):
+#    Supports 5-key rotation + OpenRouter/Gemini/Cohere fallback
 # ============================================================
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")  # Set your key here or in env
+_groq_pool = _router_get_keys("groq", limit=3)
+GROQ_API_KEY = _groq_pool[0] if _groq_pool else os.environ.get("GROQ_API_KEY", "")
 
 llm = None
 if GROQ_API_KEY:
     try:
-        llm = ChatGroq(model="llama-3.3-70b-versatile", temperature=0, api_key=GROQ_API_KEY)
+        llm = ChatGroq(model=_ROUTER_GROQ_MODELS[0], temperature=0, api_key=GROQ_API_KEY)
     except Exception as e:
         print(f"[App Manager] Warning: Groq init failed: {e}")
 
@@ -316,18 +303,37 @@ def execute_command(command):
     # --- CASE 2: INSTALL APP (winget install) ---
     elif "winget install" in command.lower():
         app_name = extract_app_name_from_winget(command)
+        src_match = re.search(r"--source\s+([A-Za-z0-9_\-]+)", command, re.IGNORECASE)
+        source = src_match.group(1) if src_match else None
         print(f"  [Installer] Installing via winget... (this may take a while)")
 
-        # Run winget — wait for it to finish
-        result = subprocess.run(command, shell=True, text=True)
-
-        if result.returncode == 0:
-            print(f"\n  ✅ Installation complete!")
-        else:
-            print(f"\n  ⚠️ Install finished (exit code: {result.returncode})")
-
-        # AUTO-OPEN after install regardless of exit code
+        installed_ok = False
         if app_name:
+            try:
+                from aloa_agent.actions import run_winget_action
+                outcome = run_winget_action("install", app_name=app_name, source=source, timeout=300)
+                if outcome.get("stdout"):
+                    print(outcome["stdout"].strip())
+                installed_ok = bool(outcome.get("success"))
+                if outcome.get("already_installed"):
+                    print(f"\n  ℹ️  {app_name} is already installed.")
+                elif installed_ok:
+                    print(f"\n  ✅ Installation complete!")
+                else:
+                    print(f"\n  ❌ Installation failed: {outcome.get('error')}")
+            except Exception:
+                result = subprocess.run(command, shell=True, text=True)
+                installed_ok = result.returncode == 0
+                if installed_ok:
+                    print(f"\n  ✅ Installation complete!")
+                else:
+                    print(f"\n  ⚠️ Install finished (exit code: {result.returncode})")
+        else:
+            result = subprocess.run(command, shell=True, text=True)
+            installed_ok = result.returncode == 0
+
+        # AUTO-OPEN after install succeeded (or already installed)
+        if app_name and installed_ok:
             print(f"  [Auto-Launch] Opening {app_name}...")
             launch_app(app_name)
 

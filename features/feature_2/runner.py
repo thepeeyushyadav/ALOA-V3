@@ -7,6 +7,12 @@ from features.feature_2.core import *
 import urllib.request
 import urllib.error
 
+from features.ai_router import (
+    GROQ_MODELS as _ROUTER_GROQ_MODELS,
+    call_feature as _router_call_feature,
+    get_keys as _router_get_keys,
+)
+
 class FallbackMessage:
     def __init__(self, content):
         self.content = content
@@ -17,56 +23,38 @@ class DualModelChat:
         self.temperature = temperature
         
     def invoke(self, prompt_text):
-        try:
-            if self.groq_chat:
+        if self.groq_chat:
+            try:
                 return self.groq_chat.invoke(prompt_text)
-        except Exception as e:
-            err_str = str(e).lower()
-            if "403" in err_str or "429" in err_str or "access denied" in err_str:
-                print(f"\n  [System Insights] Groq API blocked by Network. Falling back to OpenRouter...")
-                return self.openrouter_fallback(prompt_text)
-            else:
-                print(f"\n  [System Insights] Groq Error: {e}. Falling back to OpenRouter...")
-                return self.openrouter_fallback(prompt_text)
-        return self.openrouter_fallback(prompt_text)
+            except Exception as e:
+                print(f"\n  [System Insights] Groq Error: {e}. Rotating keys / failing over...")
+
+        reply = _router_call_feature(
+            "feature_2",
+            prompt_text,
+            temperature=self.temperature,
+            max_tokens=1024,
+            timeout=30,
+            title="ALOA System Insights",
+        )
+        return FallbackMessage(reply)
 
     def openrouter_fallback(self, prompt_text):
-        key = os.environ.get("OPENROUTER_API_KEY", "")
-        if not key:
-            raise RuntimeError("OPENROUTER_API_KEY missing. Cannot fallback.")
-            
-        headers = {
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://aloa.local",
-            "X-Title": "ALOA System Insights",
-        }
-        body = json.dumps({
-            "model": "openrouter/auto",
-            "messages": [
-                {"role": "user", "content": prompt_text}
-            ],
-            "temperature": self.temperature
-        }).encode('utf-8')
-
-        req = urllib.request.Request(
-            "https://openrouter.ai/api/v1/chat/completions",
-            data=body, headers=headers, method='POST'
+        reply = _router_call_feature(
+            "feature_2",
+            prompt_text,
+            temperature=self.temperature,
+            max_tokens=1024,
+            timeout=30,
+            title="ALOA System Insights",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                result = json.loads(resp.read().decode('utf-8'))
-                return FallbackMessage(result['choices'][0]['message']['content'])
-        except urllib.error.HTTPError as e:
-            err_msg = e.read().decode('utf-8')
-            raise RuntimeError(f"OpenRouter Fallback Failed (HTTP {e.code}): {err_msg}")
-        except Exception as e:
-            raise RuntimeError(f"OpenRouter Fallback also failed: {e}")
+        return FallbackMessage(reply)
 
 # ============================================================
-# AI Setup — Dual Model Fallback
+# AI Setup — Multi-Key Rotation + Multi-Provider Fallback
 # ============================================================
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+_groq_pool = _router_get_keys("groq", limit=3)
+GROQ_API_KEY = _groq_pool[0] if _groq_pool else os.environ.get("GROQ_API_KEY", "")
 
 llm_brain = None
 llm_writer = None
@@ -74,14 +62,14 @@ if GROQ_API_KEY:
     try:
         # Brain: Strict JSON output
         base_brain = ChatGroq(
-            model="llama-3.3-70b-versatile",
+            model=_ROUTER_GROQ_MODELS[0],
             temperature=0,
             api_key=GROQ_API_KEY
         )
         llm_brain = DualModelChat(base_brain, temperature=0.0)
         # Writer: Slightly creative
         base_writer = ChatGroq(
-            model="llama-3.3-70b-versatile",
+            model=_ROUTER_GROQ_MODELS[0],
             temperature=0.3,
             api_key=GROQ_API_KEY
         )
