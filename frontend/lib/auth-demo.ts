@@ -27,6 +27,15 @@ export function saveAuthDraft(draft: AuthDraftState): void {
   }
 }
 
+export function clearAuthDraft(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignore storage restrictions cleanly.
+  }
+}
+
 export function readAuthDraft(): AuthDraftState {
   if (typeof window === "undefined") {
     return { email: "john52martinez@gmail.com", purpose: "recovery" };

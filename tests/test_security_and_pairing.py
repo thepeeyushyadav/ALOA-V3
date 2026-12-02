@@ -126,6 +126,38 @@ def test_command_injection_sanitization():
         with pytest.raises(ValueError):
             sanitize_id(m)
 
+
+def test_renew_pairing_code_and_unpair():
+    async def _run():
+        dm = DeviceManager()
+        ws = MockWebSocket()
+        agent_id, old_code = await dm.register_agent(ws, {"hostname": "Dev-PC"})
+
+        # Renew code via WebSocket message handler
+        await dm.handle_agent_message(agent_id, {"type": "RENEW_CODE"})
+        assert ws.sent_messages and ws.sent_messages[-1]["type"] == "PAIRING_CODE"
+        new_code = ws.sent_messages[-1]["pairing_code"]
+        assert len(new_code) == 6 and new_code != old_code
+
+        # Old code must be retired cleanly
+        old_attempt = await dm.pair_session("sess_renew_1", old_code, user_id="user_a")
+        assert old_attempt["success"] is False
+
+        # New code pairs cleanly, and unpair only succeeds for owning user
+        ok = await dm.pair_session("sess_renew_1", new_code, user_id="user_a")
+        assert ok["success"] is True
+
+        wrong_unpair = await dm.unpair_session("sess_renew_1", user_id="user_b")
+        assert wrong_unpair["success"] is False
+        assert "Forbidden" in wrong_unpair["error"]
+
+        right_unpair = await dm.unpair_session("sess_renew_1", user_id="user_a")
+        assert right_unpair == {"success": True, "unpaired": True}
+        assert dm.get_agent_for_session("sess_renew_1", user_id="user_a") is None
+
+    asyncio.run(_run())
+
+
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main(["-v", __file__]))

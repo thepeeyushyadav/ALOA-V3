@@ -12,7 +12,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   AppWindow,
   Activity,
-  ClipboardCheck,
+  Wrench,
   Video,
   ScanText,
   Bug,
@@ -35,7 +35,7 @@ import { EASE } from "@/lib/motion";
 const ICON_MAP: Record<string, LucideIcon> = {
   AppWindow,
   Activity,
-  ClipboardCheck,
+  Wrench,
   Video,
   ScanText,
   Bug,
@@ -194,6 +194,11 @@ export default function FeaturesCatalog() {
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                           Live in UI
                         </span>
+                      ) : feature.underMaintenance ? (
+                        <span className="text-[10px] font-mono uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 inline-flex items-center gap-1.5">
+                          <Wrench size={10} className="text-amber-400" />
+                          Unavailable
+                        </span>
                       ) : (
                         <span className="text-[10px] font-mono uppercase tracking-wider px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/30 text-sky-400">
                           Core Engine Ready
@@ -261,6 +266,14 @@ export default function FeaturesCatalog() {
                           Launch Studio
                           <ExternalLink size={12} />
                         </Link>
+                      ) : feature.underMaintenance ? (
+                        <span
+                          aria-disabled="true"
+                          className="text-[11px] font-mono text-amber-300/80 inline-flex items-center gap-1 cursor-not-allowed"
+                        >
+                          <Wrench size={11} className="text-amber-400" />
+                          Unavailable
+                        </span>
                       ) : (
                         <Link
                           href={`/docs#doc-${feature.slug}`}

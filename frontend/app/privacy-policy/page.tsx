@@ -175,8 +175,8 @@ export default function PrivacyPolicyPage() {
           4. Supabase Authentication, PostgreSQL Database, and Session Management
         </h2>
         <p>
-          ALOA V3 uses <strong>Supabase</strong> for hosted PostgreSQL storage and SSR-compatible
-          authentication:
+          ALOA V3 uses <strong>Supabase</strong> for hosted PostgreSQL storage, private PDF file
+          storage, and SSR-compatible authentication:
         </p>
         <ul className="list-disc pl-6 space-y-2">
           <li>
@@ -184,20 +184,30 @@ export default function PrivacyPolicyPage() {
             database trigger automatically creates a corresponding row in <code>public.profiles</code>{" "}
             containing <code>id</code> (UUID referencing <code>auth.users(id)</code>),{" "}
             <code>first_name</code>, <code>last_name</code>, <code>avatar_url</code>, and{" "}
-            <code>created_at</code>.
+            <code>created_at</code>. Persistent module tables (<code>public.youtube_notes</code>,{" "}
+            <code>public.code_healer_history</code>, <code>public.cloud_healer_history</code>,{" "}
+            <code>public.deployment_history</code>, <code>public.resumes</code>, and{" "}
+            <code>public.radar_preferences</code>) also reference <code>auth.users(id)</code> with{" "}
+            <code>ON DELETE CASCADE</code>.
           </li>
           <li>
-            <strong>Row Level Security (RLS):</strong> RLS policies are enabled on{" "}
-            <code>public.profiles</code> so authenticated users can read and update only their own
-            profile record.
+            <strong>Row Level Security (RLS) &amp; Private Storage:</strong> Anonymous PostgREST
+            access is revoked and owner-scoped RLS policies (<code>auth.uid() = user_id</code>) are
+            enabled across <code>public.profiles</code> and all six persistent module tables. A
+            database trigger (<code>enforce_radar_resume_ownership</code>) and RLS checks further
+            prevent linking another user&apos;s resume ID inside <code>radar_preferences</code>.
+            Optional YouTube Notes PDFs are stored in a private bucket (<code>aloa-private</code>,
+            5 MB max per file, <code>application/pdf</code> only) with owner folder policies.
           </li>
           <li>
-            <strong>Server-Side Token Validation:</strong> Protected web routes under{" "}
+            <strong>JWT-Enforced Server Requests:</strong> Protected web routes under{" "}
             <code>/get-started</code> are checked in Next.js server middleware via{" "}
             <code>supabase.auth.getUser()</code>. Protected FastAPI endpoints verify Supabase Bearer
             JWTs server-side using asymmetric <code>ES256</code> public JWKS verification (or
-            Supabase user verification), never trusting client-supplied user IDs. Privileged
-            Supabase service-role secret keys are never included in frontend code.
+            Supabase user verification) and forward the caller&apos;s verified access token alongside
+            the public project publishable key so PostgreSQL RLS remains enforced at the database
+            layer. Privileged Supabase service-role secret keys are never used in the frontend or
+            injected into application code.
           </li>
         </ul>
       </section>
@@ -251,7 +261,8 @@ export default function PrivacyPolicyPage() {
                 </td>
                 <td className="px-4 py-3">
                   Associates browser tabs with a user-isolated Windows Companion pairing identifier
-                  and prevents device session leakage if another user logs in on the same browser.
+                  and clears stale companion/session markers on sign-out, disconnect, or account
+                  switch to prevent device or UI state leakage on shared browsers.
                 </td>
               </tr>
               <tr>
@@ -259,8 +270,8 @@ export default function PrivacyPolicyPage() {
                 <td className="px-4 py-3 font-mono text-xs">aloa_auth_draft_v1</td>
                 <td className="px-4 py-3">
                   Temporarily holds entered email/name and flow purpose (<code>signup</code> vs.{" "}
-                  <code>recovery</code>) within the active tab during the 6-digit OTP verification
-                  step.
+                  <code>recovery</code>) within the active tab during 6-digit OTP verification and
+                  is cleared automatically upon completion, sign-out, or account change.
                 </td>
               </tr>
             </tbody>
@@ -305,70 +316,82 @@ export default function PrivacyPolicyPage() {
                 </td>
               </tr>
               <tr>
-                <td className="px-4 py-3 font-medium text-white">03. Attendance Automator (CLI)</td>
-                <td className="px-4 py-3">Local Excel spreadsheets (Enrollment No., Student Name, attendance dates).</td>
+                <td className="px-4 py-3 font-medium text-white">03. Under Maintenance</td>
+                <td className="px-4 py-3">None — this module is undergoing redevelopment and is currently unavailable.</td>
                 <td className="px-4 py-3">
-                  Available only via local Python CLI (not active in Web Hub); processed locally
-                  via OpenPyXL/Pandas without cloud upload.
+                  Unavailable: disabled in the Web UI and protected on public{" "}
+                  <code>/api/module-03*</code> routes with HTTP <code>503</code>. A new automation
+                  experience is coming soon; no user data is collected, routed, or stored for this slot.
                 </td>
               </tr>
               <tr>
                 <td className="px-4 py-3 font-medium text-white">04. YouTube Smart Notes</td>
-                <td className="px-4 py-3">Submitted YouTube video URLs, fetched captions/transcripts.</td>
+                <td className="px-4 py-3">Submitted YouTube video URLs, fetched captions/transcripts, preferences.</td>
                 <td className="px-4 py-3">
                   Video links/transcripts sent to AI providers (or Gemini multimodal video URI);
-                  Markdown/PDF outputs and note history saved server-side per <code>user_id</code>.
+                  structured Markdown notes and history persist per user in{" "}
+                  <code>public.youtube_notes</code> (RLS-enforced), with optional PDF storage in
+                  private bucket <code>aloa-private</code> and on-demand PDF regeneration.
                 </td>
               </tr>
               <tr>
                 <td className="px-4 py-3 font-medium text-white">05. Exam Pilot</td>
                 <td className="px-4 py-3">Screen capture regions, Tesseract OCR extracted text, pasted MCQ text.</td>
                 <td className="px-4 py-3">
-                  Extracted text or JPEG screenshots sent to AI Vision/LLM endpoints for answer
-                  suggestion; paired desktop agent authenticates via registered <code>agent_id</code>.
+                  Stateless: extracted text or JPEG screenshots are sent to AI Vision/LLM endpoints
+                  for transient inference without database storage; paired desktop agents
+                  authenticate via registered <code>agent_id</code>.
                 </td>
               </tr>
               <tr>
                 <td className="px-4 py-3 font-medium text-white">06. Code Healer</td>
-                <td className="px-4 py-3">Local folder paths, scanned source files, terminal error traces, chat prompts.</td>
+                <td className="px-4 py-3">Project names, scanned code excerpts, terminal error traces, chat prompts.</td>
                 <td className="px-4 py-3">
-                  Code excerpts and tracebacks sent to AI providers to build patches; creates local{" "}
-                  <code>.bak</code> backups before patching when approved. Blocked in direct cloud mode without Companion Agent.
+                  Code excerpts and tracebacks sent to AI providers for local patching (creating{" "}
+                  <code>.bak</code> backups); only credential-redacted, path-stripped operation
+                  summaries persist in <code>public.code_healer_history</code> (full source code is
+                  not saved in Supabase).
                 </td>
               </tr>
               <tr>
                 <td className="px-4 py-3 font-medium text-white">07. Cloud Healer</td>
                 <td className="px-4 py-3">GitHub repo URLs, Personal Access Tokens (PATs), cloned code files, commit messages.</td>
                 <td className="px-4 py-3">
-                  Repos shallow-cloned to temporary server folders per session ID owned by your{" "}
-                  <code>user_id</code>; code snippets sent to AI providers; commits use ALOA
-                  Development Team git metadata when you click Push.
+                  Repos shallow-cloned to temporary session folders owned by your{" "}
+                  <code>user_id</code>; embedded PATs are stripped immediately from temporary{" "}
+                  <code>.git/config</code> and redacted from logs. Only sanitized metadata (
+                  <code>owner/repo</code>, branch, summaries, PR URL) persists in{" "}
+                  <code>public.cloud_healer_history</code>; PATs are never stored in Supabase.
                 </td>
               </tr>
               <tr>
                 <td className="px-4 py-3 font-medium text-white">08. Auto-Deployer</td>
-                <td className="px-4 py-3">Uploaded code bundles, scanned local/GitHub projects, env keys, GitHub/Render/Vercel tokens.</td>
+                <td className="px-4 py-3">Uploaded code bundles, scanned local/GitHub projects, env key names, platform tokens.</td>
                 <td className="px-4 py-3">
-                  Temp workspaces isolated per owner; stack logs/snippets sent to AI deployment
-                  advisors; tokens passed to GitHub, Render, or Vercel APIs solely during your
-                  triggered deployment.
+                  Temp workspaces isolated per owner; tokens passed transiently to GitHub, Render, or
+                  Vercel APIs solely during triggered deployments and never saved. Only status,
+                  sanitized URLs, non-secret env key names, and redacted error summaries persist in{" "}
+                  <code>public.deployment_history</code>.
                 </td>
               </tr>
               <tr>
                 <td className="px-4 py-3 font-medium text-white">09. Resume Engine</td>
-                <td className="px-4 py-3">Resumes, PDFs, names, phones, emails, links, job history, job descriptions.</td>
+                <td className="px-4 py-3">Resumes, imported PDFs, contact links, experience/internships, job descriptions.</td>
                 <td className="px-4 py-3">
-                  Text sent to AI providers for parsing, summary generation, STAR rewriting, and ATS
-                  scoring; JSON profiles stored server-side isolated by <code>user_id</code>.
+                  Text sent to AI providers for parsing, STAR rewriting, and ATS scoring; structured
+                  resume profiles and template preferences persist per user in{" "}
+                  <code>public.resumes</code> (RLS-enforced). Exported PDFs are generated on demand
+                  rather than duplicated in storage.
                 </td>
               </tr>
               <tr>
                 <td className="px-4 py-3 font-medium text-white">10. ALOA Radar</td>
-                <td className="px-4 py-3">Developer name, role, target companies, tech stack, tracked packages, optional resume text.</td>
+                <td className="px-4 py-3">Developer name, target role, interests, watchlist tags, optional linked resume ID.</td>
                 <td className="px-4 py-3">
-                  Watchlist JSON &amp; daily brief cache saved per <code>user_id</code>; queries public
-                  feeds (HN, Dev.to, GitHub, Reddit, Google News RSS, PyPI, npm) and sends excerpts
-                  plus watchlist/resume context to AI providers.
+                  Watchlist preferences, ownership-verified <code>selected_resume_id</code> link (
+                  <code>ON DELETE SET NULL</code>), bounded career excerpt, and daily brief cache
+                  persist in <code>public.radar_preferences</code>; fetches public feeds (HN, Dev.to,
+                  GitHub, Reddit, Google News RSS, PyPI, npm) alongside AI synthesis.
                 </td>
               </tr>
             </tbody>
@@ -437,7 +460,7 @@ export default function PrivacyPolicyPage() {
 
       {/* 10 */}
       <section id="github-deploy" aria-labelledby="heading-github-deploy" className="scroll-mt-28 space-y-4">
-        <h2 id="github-deploy" className="text-2xl font-medium tracking-tight text-white">
+        <h2 id="heading-github-deploy" className="text-2xl font-medium tracking-tight text-white">
           10. GitHub Integrations and Personal Access Token Handling
         </h2>
         <p>
@@ -445,17 +468,20 @@ export default function PrivacyPolicyPage() {
           repository URLs, GitHub Personal Access Tokens (PATs), Render API keys, or Vercel tokens
           are submitted over HTTPS to the FastAPI backend purely to validate tokens, clone
           repositories into isolated temporary directories, commit/push user-approved fixes, or
-          provision deployments on GitHub, Render, and Vercel. These external tokens are not saved to{" "}
-          <code>public.profiles</code>; however, Cloud Healer maintains the repository folder, metadata,
-          and PAT in ephemeral server session state until the session is deleted or the backend
-          restarts. Revoke temporary PATs/API tokens after deployment experiments when no longer needed.
+          provision deployments on GitHub, Render, and Vercel. Cloud Healer immediately removes
+          embedded PAT credentials from temporary local <code>.git/config</code> files after cloning
+          and redacts tokens from git error output before storing sanitized operation history.
+          External tokens and secret env values are never written to <code>public.profiles</code>,{" "}
+          <code>public.cloud_healer_history</code>, or <code>public.deployment_history</code>,
+          remaining only in active server memory/session state until cleared or container restart.
+          You should still revoke temporary PATs and deployment tokens when no longer needed.
         </p>
       </section>
 
       {/* 11 */}
       <section id="hosting-infra" aria-labelledby="heading-hosting-infra" className="scroll-mt-28 space-y-4">
-        <h2 id="hosting-infra" className="text-2xl font-medium tracking-tight text-white">
-          11. Vercel and Render Hosting Infrastructure
+        <h2 id="heading-hosting-infra" className="text-2xl font-medium tracking-tight text-white">
+          11. Vercel, Render, and Supabase Hosting Infrastructure
         </h2>
         <ul className="list-disc pl-6 space-y-2">
           <li>
@@ -466,7 +492,16 @@ export default function PrivacyPolicyPage() {
           </li>
           <li>
             <strong>Render:</strong> Hosts the Python FastAPI backend API and WebSocket agent gateway
-            using container storage that is ephemeral across deployments and service restarts.
+            for transient execution and ephemeral temporary workspaces (such as shallow clones in
+            Cloud Healer and upload bundles in Auto-Deployer), which are discarded when sessions are
+            deleted or containers rebuild/restart.
+          </li>
+          <li>
+            <strong>Supabase:</strong> Stores durable user-specific records in PostgreSQL (
+            <code>profiles</code>, <code>youtube_notes</code>, <code>resumes</code>,{" "}
+            <code>radar_preferences</code>, and history tables) plus optional private PDF files in
+            the <code>aloa-private</code> bucket so your saved work remains available across Render
+            restarts.
           </li>
         </ul>
       </section>
@@ -477,12 +512,14 @@ export default function PrivacyPolicyPage() {
           12. Data Retention, User Rights, and Current Limitations
         </h2>
         <p>
-          <strong>Retention:</strong> Your Supabase authentication account and{" "}
-          <code>public.profiles</code> row remain stored until deleted. Backend feature files
-          (per-user Resume JSON profiles, Radar watchlists/caches, YouTube Notes PDFs/history, and
-          temporary Cloud Healer/Auto-Deployer workspaces) are stored in user-isolated folders on the
-          backend host (and in ephemeral hosting may be cleared automatically when containers
-          rebuild or restart).
+          <strong>Retention:</strong> Your Supabase authentication account,{" "}
+          <code>public.profiles</code> row, and persistent module records/private PDFs (YouTube
+          Notes, saved Resumes, ALOA Radar preferences/daily brief cache, and sanitized Code Healer,
+          Cloud Healer, and Auto-Deployer history entries) remain stored in Supabase until you delete
+          them via module controls or your account is deleted (triggering{" "}
+          <code>ON DELETE CASCADE</code>). Temporary Render execution workspaces (Cloud Healer clones
+          and Auto-Deployer upload bundles) remain ephemeral and are cleared on workspace deletion or
+          container restarts.
         </p>
         <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-5 space-y-3">
           <h3 className="text-base font-medium text-white">
@@ -492,27 +529,30 @@ export default function PrivacyPolicyPage() {
             <li>
               <strong>Available Self-Service Controls:</strong> You can update your profile{" "}
               <code>first_name</code> and <code>last_name</code> directly from the Navbar account
-              menu, sign out anytime, delete active Cloud Healer or Auto-Deployer workspaces from
-              module UI controls, disconnect local Windows Companion pairing, and withdraw Google
-              OAuth consent anytime via your Google Account Third-Party Connections settings.
+              menu, sign out anytime, view/reopen/download/delete saved YouTube Notes (along with
+              their private PDF files), create/edit/delete saved Resumes, link/unlink resumes in ALOA
+              Radar, delete individual Code Healer, Cloud Healer, and Auto-Deployer history records,
+              delete active temporary workspaces, disconnect local Windows Companion pairing, and
+              withdraw Google OAuth consent anytime via your Google Account Third-Party Connections
+              settings.
             </li>
             <li>
-              <strong>Current Feature Limitation (Account Deletion &amp; Data Export):</strong> ALOA
-              V3 does <strong>not currently provide a self-serve in-app &ldquo;Delete Account&rdquo;
-              button</strong> or automated bulk export tool for removing Supabase{" "}
-              <code>auth.users</code>, <code>public.profiles</code> rows, or server-stored
-              profiles/notes.
+              <strong>Current Feature Limitation (Full Account Deletion &amp; Bulk Export):</strong>{" "}
+              While individual module records and PDFs can be deleted directly inside the web
+              dashboard, ALOA V3 does <strong>not currently provide a single self-serve &ldquo;Delete
+              Account&rdquo; button</strong> or automated bulk archive export tool for removing your
+              underlying <code>auth.users</code> and <code>public.profiles</code> identity row.
             </li>
             <li>
-              <strong>How to Request Deletion, Access, or Correction:</strong> Send a request to{" "}
+              <strong>How to Request Account Removal, Access, or Correction:</strong> Send a request to{" "}
               <a href="mailto:hello.aloav3@gmail.com" className="text-sky-400 hover:underline">
                 hello.aloav3@gmail.com
               </a>{" "}
               from the email address associated with your account specifying whether you want
-              profile data corrected, exported, or your account and isolated backend files deleted.
-              Student maintainers handle requests manually on a best-effort basis; deletion removes
-              data controlled by ALOA V3 but cannot recall data already sent to third-party AI APIs,
-              GitHub repositories, Render, or Vercel.
+              profile data corrected, exported, or your Supabase account and cascading user records
+              deleted. Student maintainers handle requests manually on a best-effort basis; deletion
+              removes data controlled by ALOA V3 but cannot recall data already sent to third-party
+              AI APIs, GitHub repositories, Render, or Vercel.
             </li>
           </ul>
         </div>
@@ -525,19 +565,22 @@ export default function PrivacyPolicyPage() {
         </h2>
         <p>
           Implemented technical safeguards include HTTPS/WSS transport encryption in production,
-          Supabase Row Level Security on <code>public.profiles</code>, asymmetric <code>ES256</code>{" "}
-          JWT validation on protected backend routes, cross-user isolation of device pairing
-          sessions and server files, canonical path-traversal guards, strict Winget identifier
-          sanitization, protected OS-process termination blocklists, and keeping privileged
-          Supabase secret keys out of frontend bundles.
+          Supabase Row Level Security across <code>public.profiles</code>, all six module tables, and
+          private <code>aloa-private</code> Storage objects, cross-table resume ownership triggers,
+          JWT-forwarded PostgREST queries without service-role keys, asymmetric <code>ES256</code>{" "}
+          JWT validation on protected backend routes, regex-based secret/token and local-path
+          redaction prior to history persistence, immediate <code>.git/config</code> PAT removal,
+          cross-user cleanup of browser storage and paired device sessions, canonical path-traversal
+          guards, strict Winget identifier sanitization, protected OS-process termination blocklists,
+          and keeping privileged secrets out of frontend bundles.
         </p>
         <p>
-          However, ALOA V3 is an academic/experimental software system without formal enterprise
-          certifications (such as SOC 2 or ISO 27001), and no web platform or local execution agent
-          can guarantee absolute security. If we become aware of a confirmed unauthorized breach
-          affecting stored user records, we will notify affected registered users via their account
-          email address or a prominent notice on <code>https://www.aloav3.com</code> as soon as
-          practicable.
+          However, ALOA V3 is an academic/experimental software system running on free-tier cloud
+          infrastructure without formal enterprise certifications (such as SOC 2 or ISO 27001), and no
+          web platform or local execution agent can guarantee absolute security. If we become aware
+          of a confirmed unauthorized breach affecting stored user records, we will notify affected
+          registered users via their account email address or a prominent notice on{" "}
+          <code>https://www.aloav3.com</code> as soon as practicable.
         </p>
       </section>
 

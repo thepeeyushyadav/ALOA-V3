@@ -4,19 +4,20 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import { useAuth } from "@/components/auth/AuthProvider";
 
 import { API_BASE_URL, authorizedFetch } from "@/lib/api";
 
 const API = API_BASE_URL;
 
-async function downloadProtectedNotesPdf(pdfFile: string) {
-  const res = await authorizedFetch(`${API}/api/youtube-notes/download/${encodeURIComponent(pdfFile)}`);
+async function downloadProtectedNotesPdf(identifier: string, downloadFilename?: string | null) {
+  const res = await authorizedFetch(`${API}/api/youtube-notes/download/${encodeURIComponent(identifier)}`);
   if (!res.ok) return;
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = pdfFile;
+  link.download = downloadFilename || `${identifier}.pdf`;
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -117,22 +118,96 @@ const INIT_STEPS: Step[] = [
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 export default function YouTubeNotesPage() {
+  const { user } = useAuth();
   const [ui, setUi]           = useState<UIState>("idle");
   const [url, setUrl]         = useState("");
   const [steps, setSteps]     = useState<Step[]>(INIT_STEPS);
   const [result, setResult]   = useState<NoteResult | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError]     = useState("");
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [openingId, setOpeningId]           = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId]         = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState({ title: "", detail: "" });
   const [agentOffline, setAgentOffline] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Load history on mount
-  useEffect(() => {
-    fetch(`${API}/api/youtube-notes/history`)
-      .then(r => r.json())
-      .then(setHistory)
-      .catch(() => {});
+  const loadHistory = useCallback(async (offset = 0, append = false) => {
+    if (!append) setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const res = await authorizedFetch(`${API}/api/youtube-notes/history?limit=10&offset=${offset}`);
+      if (!res.ok) throw new Error("Could not load saved notes.");
+      const data = await res.json();
+      const items: HistoryItem[] = Array.isArray(data) ? data : (data.items || []);
+      setHistory(prev => (append ? [...prev, ...items] : items));
+      setHistoryHasMore(Boolean(!Array.isArray(data) && data.has_more));
+    } catch {
+      setHistoryError("Unable to load saved notes right now.");
+    } finally {
+      setHistoryLoading(false);
+    }
   }, []);
+
+  // Reset user-scoped state cleanly whenever authenticated account changes
+  useEffect(() => {
+    setResult(null);
+    setHistory([]);
+    setHistoryHasMore(false);
+    setConfirmDeleteId(null);
+    setUi("idle");
+    setErrorMsg({ title: "", detail: "" });
+    if (user?.id) {
+      void loadHistory(0, false);
+    } else {
+      setHistoryLoading(false);
+    }
+  }, [user?.id, loadHistory]);
+
+  const handleOpenSavedNote = async (item: HistoryItem) => {
+    setOpeningId(item.id);
+    setHistoryError("");
+    try {
+      const res = await authorizedFetch(`${API}/api/youtube-notes/${encodeURIComponent(item.id)}`);
+      if (!res.ok) throw new Error("Failed to open saved note.");
+      const note = await res.json();
+      setResult({
+        title: note.title || item.title,
+        markdown: note.markdown || "",
+        pdf_file: note.pdf_file || item.pdf_file,
+        note_id: note.id || item.id,
+      });
+      setUrl(note.url || item.url || "");
+      setUi("done");
+    } catch {
+      setHistoryError("Could not reopen the selected note.");
+    } finally {
+      setOpeningId(null);
+    }
+  };
+
+  const handleDeleteNote = async (noteId: string) => {
+    setDeletingId(noteId);
+    setHistoryError("");
+    try {
+      const res = await authorizedFetch(`${API}/api/youtube-notes/${encodeURIComponent(noteId)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Delete failed.");
+      setHistory(prev => prev.filter(n => n.id !== noteId));
+      if (result?.note_id === noteId) {
+        setResult(null);
+        setUi("idle");
+      }
+      setConfirmDeleteId(null);
+    } catch {
+      setHistoryError("Failed to delete the selected note.");
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   // ── Generate ──────────────────────────────────────────────────────────────
   const handleGenerate = useCallback(async (videoUrl?: string) => {
@@ -194,8 +269,7 @@ export default function YouTubeNotesPage() {
               note_id:  payload.note_id,
             });
             setUi("done");
-            // Refresh history
-            fetch(`${API}/api/youtube-notes/history`).then(r => r.json()).then(setHistory).catch(() => {});
+            void loadHistory(0, false);
           }
 
           if (payload.type === "error") {
@@ -209,7 +283,7 @@ export default function YouTubeNotesPage() {
       setAgentOffline(true);
       setUi("idle");
     }
-  }, [url]);
+  }, [url, loadHistory]);
 
   function handleReset() {
     setUi("idle");
@@ -333,7 +407,7 @@ export default function YouTubeNotesPage() {
                 {result.pdf_file && (
                   <button
                     type="button"
-                    onClick={() => void downloadProtectedNotesPdf(result.pdf_file!)}
+                    onClick={() => void downloadProtectedNotesPdf(result.note_id || result.pdf_file!, result.pdf_file)}
                     className="bg-sky-400 text-black font-semibold text-sm rounded-xl px-4 py-2.5 hover:bg-sky-300 transition-colors flex items-center gap-2"
                   >
                     ⬇ Download PDF
@@ -386,44 +460,107 @@ export default function YouTubeNotesPage() {
         )}
 
         {/* ── HISTORY ── */}
-        {history.length > 0 && (ui === "idle" || ui === "done") && (
+        {(ui === "idle" || ui === "done") && (
           <div className="mt-10">
-            <p className="text-[10px] tracking-widest uppercase text-neutral-600 mb-4 px-1">
-              Previously generated
-            </p>
-            <div className="flex flex-col gap-2">
-              {history.map(item => (
-                <div key={item.id}
-                  className="flex items-center justify-between gap-4 px-4 py-3.5 bg-white/[0.02] border border-white/[0.06] rounded-xl hover:bg-white/[0.04] transition-colors group">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm text-neutral-200 truncate">{item.title}</p>
-                    <div className="flex items-center gap-3 mt-1">
-                      <span className="text-[11px] text-neutral-600">{timeAgo(item.created_at)}</span>
-                      {item.word_count && (
-                        <span className="text-[11px] text-neutral-700">{item.word_count.toLocaleString()} words</span>
-                      )}
+            <div className="flex items-center justify-between mb-4 px-1">
+              <p className="text-[10px] tracking-widest uppercase text-neutral-500">
+                Saved notes library
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadHistory(0, false)}
+                disabled={historyLoading}
+                className="text-[11px] text-neutral-500 hover:text-white transition-colors"
+              >
+                {historyLoading ? "Loading..." : "Refresh"}
+              </button>
+            </div>
+
+            {historyError && (
+              <div className="mb-3 px-4 py-3 rounded-xl bg-red-500/[0.06] border border-red-500/20 text-xs text-red-300">
+                {historyError}
+              </div>
+            )}
+
+            {historyLoading && history.length === 0 ? (
+              <div className="px-4 py-6 rounded-xl bg-white/[0.02] border border-white/[0.06] text-xs text-neutral-500 text-center">
+                Loading your saved notes...
+              </div>
+            ) : history.length === 0 ? (
+              <div className="px-4 py-6 rounded-xl bg-white/[0.02] border border-white/[0.06] text-xs text-neutral-500 text-center">
+                No saved notes yet. Generate notes from any YouTube lecture above to save them to your account.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {history.map(item => (
+                  <div key={item.id}
+                    className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3.5 bg-white/[0.02] border border-white/[0.06] rounded-xl hover:bg-white/[0.04] transition-colors">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm text-neutral-200 truncate">{item.title}</p>
+                      <div className="flex items-center gap-3 mt-1">
+                        <span className="text-[11px] text-neutral-500">{timeAgo(item.created_at)}</span>
+                        {item.word_count ? (
+                          <span className="text-[11px] text-neutral-600">{item.word_count.toLocaleString()} words</span>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={() => { setUrl(item.url); handleGenerate(item.url); }}
-                      className="text-[11px] text-neutral-600 hover:text-white border border-white/[0.06] hover:border-white/15 rounded-lg px-3 py-1.5 transition-colors opacity-0 group-hover:opacity-100"
-                    >
-                      Regenerate
-                    </button>
-                    {item.pdf_file && (
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => void downloadProtectedNotesPdf(item.pdf_file!)}
+                        onClick={() => void handleOpenSavedNote(item)}
+                        disabled={openingId === item.id}
+                        className="text-[11px] text-neutral-200 border border-white/10 hover:border-white/25 rounded-lg px-3 py-1.5 transition-colors"
+                      >
+                        {openingId === item.id ? "Opening..." : "Open"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void downloadProtectedNotesPdf(item.id, item.pdf_file)}
                         className="text-[11px] text-sky-400 border border-sky-400/20 bg-sky-400/[0.06] rounded-lg px-3 py-1.5 hover:bg-sky-400/10 transition-colors"
                       >
                         ⬇ PDF
                       </button>
-                    )}
+                      {confirmDeleteId === item.id ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteNote(item.id)}
+                            disabled={deletingId === item.id}
+                            className="text-[11px] text-red-300 border border-red-500/35 bg-red-500/10 rounded-lg px-2.5 py-1.5 hover:bg-red-500/20 transition-colors"
+                          >
+                            {deletingId === item.id ? "Deleting..." : "Confirm"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="text-[11px] text-neutral-500 hover:text-neutral-300 px-1.5 py-1.5"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          className="text-[11px] text-neutral-500 hover:text-red-300 border border-white/[0.06] hover:border-red-500/25 rounded-lg px-2.5 py-1.5 transition-colors"
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+                {historyHasMore && (
+                  <button
+                    type="button"
+                    onClick={() => void loadHistory(history.length, true)}
+                    className="mt-2 w-full py-2.5 rounded-xl border border-white/[0.08] bg-white/[0.02] text-xs text-neutral-400 hover:text-white hover:border-white/20 transition-colors"
+                  >
+                    Load more saved notes
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

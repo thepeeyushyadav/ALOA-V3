@@ -16,15 +16,26 @@ import asyncio
 import urllib.request
 import urllib.error
 import psutil
-from datetime import datetime
+from datetime import datetime, date
 from typing import AsyncGenerator, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
 from backend.auth import AuthenticatedUser, get_current_user, safe_user_namespace
 from backend.device_manager import device_manager
+from backend.supabase_db import (
+    SupabaseDBError,
+    build_minimal_resume_context,
+    db_error_to_http,
+    extract_repo_identifier,
+    get_supabase_db,
+    is_uuid,
+    sanitize_history_text,
+    sanitize_project_name,
+    sanitize_repo_url,
+)
 from aloa_agent.actions import (
     WINGET_KNOWN_IDS,
     run_winget_action,
@@ -194,6 +205,30 @@ async def pair_device(
     if not res.get("success"):
         status_code = 403 if "Forbidden" in str(res.get("error", "")) else 400
         raise HTTPException(status_code=status_code, detail=res.get("error", "Pairing failed"))
+    agent_id = res.get("agent_id")
+    ws = device_manager.active_agents.get(agent_id) if agent_id else None
+    if ws:
+        try:
+            await ws.send_json({"type": "PAIRED", "session_id": req.session_id})
+        except Exception:
+            pass
+    return res
+
+
+class UnpairDeviceRequest(BaseModel):
+    session_id: str
+
+
+@app.post("/api/device/unpair")
+async def unpair_device(
+    req: UnpairDeviceRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Disconnect a browser session from its paired Windows companion laptop."""
+    res = await device_manager.unpair_session(req.session_id, user_id=current_user.user_id)
+    if not res.get("success"):
+        status_code = 403 if "Forbidden" in str(res.get("error", "")) else 400
+        raise HTTPException(status_code=status_code, detail=res.get("error", "Unpair failed"))
     return res
 
 @app.get("/api/device/status")
@@ -446,6 +481,19 @@ exit 0
 @app.get("/api/health")
 def health():
     return {"status": "online", "agent": "ALOA V3"}
+
+
+@app.api_route("/api/module-03", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+@app.api_route("/api/module-03/{subpath:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def module_03_under_maintenance(
+    subpath: str = "",
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Module 03 is currently under maintenance and unavailable while undergoing redevelopment."""
+    raise HTTPException(
+        status_code=503,
+        detail="Under Maintenance: This module is undergoing redevelopment and is currently unavailable. A new automation experience is coming soon.",
+    )
 
 
 @app.post("/api/app-manager/generate")
@@ -1157,6 +1205,25 @@ async def cloud_connect(
     }
     _cloud_owners[session_id] = current_user.user_id
 
+    try:
+        repo_ident = extract_repo_identifier(repo_url)
+        get_supabase_db().upsert_cloud_healer_history(
+            current_user,
+            session_id=session_id,
+            repo_identifier=repo_ident,
+            branch=branch,
+            platform="github",
+            error_category="session-connected",
+            diagnosis_summary=f"Connected repository {repo_ident} ({branch}) for inspection.",
+            fix_summary="",
+            status="connected",
+        )
+    except SupabaseDBError as db_err:
+        _cloud_agents.pop(session_id, None)
+        _cloud_meta.pop(session_id, None)
+        _cloud_owners.pop(session_id, None)
+        raise db_error_to_http(db_err)
+
     return {
         "session_id": session_id,
         "repo_name": repo_name,
@@ -1325,6 +1392,25 @@ async def cloud_chat(
                 fix_file    = candidate_file
                 diff        = diff_lines
 
+    if has_changes and fix_file:
+        try:
+            repo_ident = extract_repo_identifier(meta["repo_url"])
+            added_cnt = len([d for d in (diff or []) if d.get("type") == "added"])
+            rem_cnt = len([d for d in (diff or []) if d.get("type") == "removed"])
+            get_supabase_db().upsert_cloud_healer_history(
+                current_user,
+                session_id=req.session_id,
+                repo_identifier=repo_ident,
+                branch=meta.get("branch", "main"),
+                platform="github",
+                error_category="patch-proposed",
+                diagnosis_summary=sanitize_history_text(req.message, 600, strip_paths=True),
+                fix_summary=f"{fix_file} (+{added_cnt}/-{rem_cnt} lines)",
+                status="diagnosed",
+            )
+        except SupabaseDBError:
+            pass
+
     return {
         "reply":    ai_text,
         "has_fix":  has_changes,
@@ -1393,10 +1479,25 @@ async def cloud_apply(
         if parent and not os.path.isdir(parent):
             os.makedirs(parent, exist_ok=True)
 
+    target_applied_file = agent.pending_file or ""
     loop = asyncio.get_event_loop()
     success, message = await loop.run_in_executor(None, agent.apply_pending_changes)
     if not success:
         raise HTTPException(status_code=400, detail=message)
+    try:
+        repo_ident = extract_repo_identifier(meta["repo_url"])
+        get_supabase_db().upsert_cloud_healer_history(
+            current_user,
+            session_id=req.session_id,
+            repo_identifier=repo_ident,
+            branch=meta.get("branch", "main"),
+            platform="github",
+            error_category="fix-applied",
+            fix_summary=sanitize_history_text(f"{target_applied_file}: {message}", 500, strip_paths=True),
+            status="applied",
+        )
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
     return {"success": True, "message": message}
 
 
@@ -1442,17 +1543,66 @@ async def cloud_push(
         full_commit = raw_msg
 
     success, message = await loop.run_in_executor(
-        None, push_to_cloud, meta["folder"], full_commit
+        None, push_to_cloud, meta["folder"], full_commit, meta.get("repo_url"), meta.get("pat")
     )
     if not success:
         raise HTTPException(status_code=400, detail=message)
 
+    clean_repo_url = sanitize_repo_url(meta["repo_url"]) or meta["repo_url"]
+    try:
+        repo_ident = extract_repo_identifier(clean_repo_url)
+        get_supabase_db().upsert_cloud_healer_history(
+            current_user,
+            session_id=req.session_id,
+            repo_identifier=repo_ident,
+            branch=meta.get("branch", "main"),
+            platform="github",
+            error_category="fix-pushed",
+            fix_summary=sanitize_history_text(raw_msg or "Pushed healed commit to GitHub", 500, strip_paths=True),
+            pr_reference=f"{clean_repo_url}/tree/{meta.get('branch', 'main')}",
+            status="pushed",
+        )
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+
     return {
         "success": True,
         "message": message,
-        "repo_url": meta["repo_url"],
+        "repo_url": clean_repo_url,
         "branch": meta["branch"],
     }
+
+
+@app.get("/api/cloud-healer/history")
+async def cloud_history_list(
+    limit: int = 15,
+    offset: int = 0,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """List persistent repository & fix history records for the authenticated user."""
+    try:
+        rows = get_supabase_db().list_cloud_healer_history(current_user, limit=limit + 1, offset=offset)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    has_more = len(rows) > max(1, min(limit, 50))
+    return {"items": rows[: max(1, min(limit, 50))], "has_more": has_more}
+
+
+@app.delete("/api/cloud-healer/history/{record_id}")
+async def cloud_history_delete(
+    record_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Delete a persisted Cloud Healer history entry owned by the current user."""
+    if not is_uuid(record_id):
+        raise HTTPException(status_code=400, detail="Invalid history record identifier.")
+    try:
+        deleted = get_supabase_db().delete_cloud_healer_history(current_user, record_id)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Cloud Healer history record not found.")
+    return {"success": True}
 
 
 @app.delete("/api/cloud-healer/session/{session_id}")
@@ -1596,33 +1746,144 @@ def _write_pdf(title: str, content: str, out_path: str) -> bool:
 
 class YTNotesRequest(BaseModel):
     url: str
+    preferences: Optional[dict] = None
+
+
+def _render_note_pdf_bytes(title: str, markdown: str) -> Optional[bytes]:
+    """Generate PDF bytes in an ephemeral temp dir (never retained permanently on container disk)."""
+    import shutil as _shutil
+    tmp_dir = tempfile.mkdtemp(prefix="aloa_yt_pdf_")
+    try:
+        out_path = os.path.join(tmp_dir, "notes.pdf")
+        ok = _write_pdf(title, markdown, out_path)
+        if ok and os.path.isfile(out_path):
+            with open(out_path, "rb") as f:
+                return f.read()
+        return None
+    finally:
+        _shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _format_yt_history_row(row: dict, include_markdown: bool = False) -> dict:
+    item = {
+        "id": row.get("id"),
+        "video_id": row.get("video_id"),
+        "url": row.get("video_url") or row.get("url") or "",
+        "title": row.get("title") or "Lecture Notes",
+        "preferences": row.get("preferences") or {},
+        "word_count": int(row.get("word_count") or 0),
+        "pdf_file": row.get("pdf_filename") or row.get("pdf_file") or f"{row.get('id')}.pdf",
+        "has_storage_pdf": bool(row.get("storage_path")),
+        "created_at": row.get("created_at") or "",
+        "updated_at": row.get("updated_at") or row.get("created_at") or "",
+    }
+    if include_markdown:
+        item["markdown"] = row.get("notes_markdown") or row.get("markdown") or ""
+    return item
 
 
 @app.get("/api/youtube-notes/history")
-def yt_history(current_user: AuthenticatedUser = Depends(get_current_user)):
-    _, history_file = _user_notes_paths(current_user)
-    return _load_yt_history(history_file)
-
-
-@app.get("/api/youtube-notes/download/{filename}")
-def yt_download(
-    filename: str,
+def yt_history(
+    limit: int = 20,
+    offset: int = 0,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    safe = os.path.basename(filename)
-    safe = re.sub(r"[^a-zA-Z0-9_\-\.]", "", safe)
-    if not safe or not safe.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Invalid PDF filename requested.")
-    user_notes_dir, _ = _user_notes_paths(current_user)
-    canonical_notes = os.path.realpath(os.path.abspath(user_notes_dir))
-    target_abs = os.path.abspath(os.path.join(canonical_notes, safe))
-    canonical_target = os.path.realpath(target_abs)
     try:
-        if os.path.commonpath([canonical_notes, canonical_target]) != canonical_notes or not os.path.exists(canonical_target):
-            raise HTTPException(status_code=404, detail="File not found")
-    except Exception:
-        raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(canonical_target, media_type="application/pdf", filename=safe)
+        rows = get_supabase_db().list_youtube_notes(current_user, limit=limit + 1, offset=offset)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    page_limit = max(1, min(limit, 50))
+    has_more = len(rows) > page_limit
+    items = [_format_yt_history_row(r) for r in rows[:page_limit]]
+    return {"items": items, "has_more": has_more, "limit": page_limit, "offset": max(0, offset)}
+
+
+@app.get("/api/youtube-notes/download/{identifier}")
+async def yt_download(
+    identifier: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    raw_ident = (identifier or "").strip()
+    if not raw_ident or ".." in raw_ident or "/" in raw_ident or "\\" in raw_ident:
+        raise HTTPException(status_code=400, detail="Invalid PDF filename requested.")
+
+    if not is_uuid(raw_ident):
+        safe = os.path.basename(raw_ident)
+        safe = re.sub(r"[^a-zA-Z0-9_\-\.]", "", safe)
+        if not safe or not safe.lower().endswith(".pdf"):
+            raise HTTPException(status_code=400, detail="Invalid PDF filename requested.")
+        lookup_key = safe
+    else:
+        lookup_key = raw_ident
+
+    try:
+        note = get_supabase_db().get_youtube_note(current_user, lookup_key)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+
+    if not note:
+        raise HTTPException(status_code=404, detail="Note not found")
+
+    pdf_bytes: Optional[bytes] = None
+    storage_path = note.get("storage_path")
+    if storage_path:
+        try:
+            pdf_bytes = get_supabase_db().download_private_pdf(current_user, storage_path)
+        except SupabaseDBError:
+            pdf_bytes = None
+
+    if pdf_bytes is None:
+        loop = asyncio.get_event_loop()
+        pdf_bytes = await loop.run_in_executor(
+            None,
+            _render_note_pdf_bytes,
+            note.get("title") or "Lecture Notes",
+            note.get("notes_markdown") or "",
+        )
+
+    if not pdf_bytes:
+        raise HTTPException(status_code=500, detail="Could not render notes PDF.")
+
+    dl_name = re.sub(r"[^a-zA-Z0-9_\-\.]", "", os.path.basename(note.get("pdf_filename") or "lecture_notes.pdf")) or "lecture_notes.pdf"
+    if not dl_name.lower().endswith(".pdf"):
+        dl_name += ".pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{dl_name}"'},
+    )
+
+
+@app.get("/api/youtube-notes/{note_id}")
+def yt_get_note(
+    note_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    if not is_uuid(note_id):
+        raise HTTPException(status_code=400, detail="Invalid note identifier.")
+    try:
+        note = get_supabase_db().get_youtube_note(current_user, note_id)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    if not note:
+        raise HTTPException(status_code=404, detail="Note not found.")
+    return _format_yt_history_row(note, include_markdown=True)
+
+
+@app.delete("/api/youtube-notes/{note_id}")
+def yt_delete_note(
+    note_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    if not is_uuid(note_id):
+        raise HTTPException(status_code=400, detail="Invalid note identifier.")
+    try:
+        deleted = get_supabase_db().delete_youtube_note(current_user, note_id)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Note not found.")
+    return {"success": True}
 
 
 @app.post("/api/youtube-notes/generate")
@@ -1630,8 +1891,7 @@ async def yt_generate(
     req: YTNotesRequest,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Stream SSE: fetch transcript → AI notes → save user-isolated PDF → history."""
-    user_notes_dir, user_history_file = _user_notes_paths(current_user)
+    """Stream SSE: fetch transcript -> AI notes -> render PDF & persist to Supabase PostgreSQL/Storage."""
 
     if not _F4_OK:
         async def err():
@@ -1644,7 +1904,7 @@ async def yt_generate(
         loop = asyncio.get_event_loop()
         word_count = 0
         try:
-            # Step 0 â€” validate URL
+            # Step 0 — validate URL
             yield sse({"type": "step", "index": 0, "status": "active",
                        "message": "Reading video link...", "detail": "Extracting video ID"})
 
@@ -1658,7 +1918,7 @@ async def yt_generate(
                        "message": "Video found", "detail": f"ID: {vid_id}"})
             await asyncio.sleep(0.2)
 
-            # Step 1 â€” fetch transcript
+            # Step 1 — fetch transcript
             yield sse({"type": "step", "index": 1, "status": "active",
                        "message": "Fetching captions...", "detail": "Reading YouTube transcript"})
 
@@ -1666,7 +1926,6 @@ async def yt_generate(
 
             using_video_stream = False
             if isinstance(transcript, str) and transcript.startswith("ERROR:"):
-                # Captions not available directly, connect directly to video stream via Gemini Multimodal
                 using_video_stream = True
                 yield sse({"type": "step", "index": 1, "status": "done",
                            "message": "Direct video stream connected",
@@ -1678,7 +1937,7 @@ async def yt_generate(
                            "detail": f"{word_count:,} words captured"})
             await asyncio.sleep(0.2)
 
-            # Step 2 â€” generate notes
+            # Step 2 — generate notes
             yield sse({"type": "step", "index": 2, "status": "active",
                        "message": "AI is writing your notes...",
                        "detail": "Gemini is structuring the content"})
@@ -1689,7 +1948,6 @@ async def yt_generate(
             else:
                 notes_md = await loop.run_in_executor(None, generate_structured_notes, transcript)
                 if "AI PROCESSING ERROR" in str(notes_md):
-                    # Fallback to direct video stream if transcript prompt had issues
                     notes_md = await loop.run_in_executor(None, _generate_notes_from_video_url, req.url)
                     word_count = len(str(notes_md).split())
 
@@ -1702,50 +1960,64 @@ async def yt_generate(
                        "message": "Notes written", "detail": "Structured notes ready"})
             await asyncio.sleep(0.2)
 
-            # Step 3 â€” save files
+            # Step 3 — render PDF ephemerally, upload private PDF object, persist to PostgreSQL
             yield sse({"type": "step", "index": 3, "status": "active",
-                       "message": "Saving your files...", "detail": "Creating PDF & Markdown"})
+                       "message": "Saving your notes...", "detail": "Preparing PDF & persisting to cloud database"})
 
-            note_id    = uuid.uuid4().hex[:8]
-            title      = _extract_title(notes_md)
-            safe_name  = re.sub(r"[^a-zA-Z0-9_\-]+", "_", title).strip("_")[:40] or "Lecture_Notes"
-            md_file    = f"{note_id}_{safe_name}.md"
-            pdf_file   = f"{note_id}_{safe_name}.pdf"
+            note_uuid = str(uuid.uuid4())
+            title = _extract_title(notes_md)
+            safe_name = re.sub(r"[^a-zA-Z0-9_\-]+", "_", title).strip("_")[:40] or "Lecture_Notes"
+            pdf_file = f"{note_uuid[:8]}_{safe_name}.pdf"
 
-            with open(os.path.join(user_notes_dir, md_file), "w", encoding="utf-8") as f:
-                f.write(notes_md)
-
-            pdf_ok = await loop.run_in_executor(
-                None, _write_pdf, title, notes_md, os.path.join(user_notes_dir, pdf_file)
-            )
-            if not pdf_ok:
+            pdf_bytes = await loop.run_in_executor(None, _render_note_pdf_bytes, title, notes_md)
+            if not pdf_bytes:
                 yield sse({"type": "error", "message": "PDF generation failed",
                            "detail": "Notes were written but PDF could not be created"})
                 return
 
-            # Save to user-isolated history
-            history = _load_yt_history(user_history_file)
-            history.insert(0, {
-                "id":          note_id,
-                "url":         req.url,
-                "title":       title,
-                "created_at":  datetime.now().isoformat(),
-                "md_file":     md_file,
-                "pdf_file":    pdf_file if pdf_ok else None,
-                "word_count":  word_count,
-            })
-            _save_yt_history(history, user_history_file)
+            storage_path: Optional[str] = None
+            db = get_supabase_db()
+            prefs = {
+                **(req.preferences or {}),
+                "source": "gemini_video" if using_video_stream else "transcript",
+            }
+            try:
+                ns = safe_user_namespace(current_user.user_id)
+                candidate_path = f"{ns}/youtube-notes/{note_uuid}.pdf"
+                storage_path = db.upload_private_pdf(current_user, candidate_path, pdf_bytes)
+            except SupabaseDBError:
+                # Private storage upload is optional when on-demand PDF regeneration succeeds
+                storage_path = None
+
+            try:
+                saved_row = db.create_youtube_note(
+                    current_user,
+                    video_id=vid_id,
+                    video_url=req.url,
+                    title=title,
+                    notes_markdown=notes_md,
+                    preferences=prefs,
+                    word_count=word_count,
+                    pdf_filename=pdf_file,
+                    storage_path=storage_path,
+                    note_id=note_uuid,
+                )
+            except SupabaseDBError as db_err:
+                if storage_path:
+                    db.delete_private_object(current_user, storage_path)
+                yield sse({"type": "error", "message": "Failed to save notes to database", "detail": db_err.detail})
+                return
 
             yield sse({"type": "step", "index": 3, "status": "done",
-                       "message": "Files saved!", "detail": "PDF and Markdown ready"})
+                       "message": "Notes saved!", "detail": "Saved to your account library"})
             await asyncio.sleep(0.2)
 
             yield sse({
-                "type":       "done",
-                "title":      title,
-                "markdown":   notes_md,
-                "pdf_file":   pdf_file if pdf_ok else None,
-                "note_id":    note_id,
+                "type": "done",
+                "title": saved_row.get("title") or title,
+                "markdown": notes_md,
+                "pdf_file": saved_row.get("pdf_filename") or pdf_file,
+                "note_id": saved_row.get("id") or note_uuid,
             })
 
         except Exception as e:
@@ -2041,6 +2313,18 @@ async def ch_scan(
             _ch_agents[remote_session_id] = agent
             _ch_owners[remote_session_id] = current_user.user_id
 
+            try:
+                get_supabase_db().upsert_code_healer_history(
+                    current_user,
+                    session_id=remote_session_id,
+                    project_name=data.get("folder", folder),
+                    project_type=data.get("project_type", "unknown"),
+                    diagnosis_summary=f"Scanned remote project ({data.get('file_count', 0)} source files).",
+                    status="scanned",
+                )
+            except SupabaseDBError:
+                pass
+
             return {
                 "session_id": remote_session_id,
                 "project_type": data.get("project_type", "unknown"),
@@ -2080,6 +2364,18 @@ async def ch_scan(
     agent.paired_session_id = req.session_id
     _ch_agents[session_id] = agent
     _ch_owners[session_id] = current_user.user_id
+
+    try:
+        get_supabase_db().upsert_code_healer_history(
+            current_user,
+            session_id=session_id,
+            project_name=folder,
+            project_type=proj_type or "unknown",
+            diagnosis_summary=f"Scanned local project ({len(source_files)} source files).",
+            status="scanned",
+        )
+    except SupabaseDBError:
+        pass
 
     return {
         "session_id": session_id,
@@ -2135,6 +2431,17 @@ async def ch_run(
             if proj_ok:
                 yield sse({"type": "success", "output": out, "message": "Project ran successfully on your laptop", "is_server": result.get("is_server", False)})
             else:
+                try:
+                    get_supabase_db().upsert_code_healer_history(
+                        current_user,
+                        session_id=req.session_id,
+                        project_name=getattr(agent, "folder_path", "project"),
+                        project_type=getattr(agent, "proj_type", "unknown"),
+                        error_summary=err,
+                        status="failed",
+                    )
+                except SupabaseDBError:
+                    pass
                 yield sse({"type": "error_found", "output": out, "error_text": err, "message": "Error detected during project run"})
 
         return StreamingResponse(remote_stream(), media_type="text/event-stream",
@@ -2170,8 +2477,20 @@ async def ch_run(
                 yield sse({"type": "success", "output": combined_output,
                            "message": "Project ran successfully", "is_server": is_server})
             else:
+                err_txt = stderr.strip() or stdout.strip()
+                try:
+                    get_supabase_db().upsert_code_healer_history(
+                        current_user,
+                        session_id=req.session_id,
+                        project_name=getattr(agent, "folder_path", folder),
+                        project_type=getattr(agent, "proj_type", "unknown"),
+                        error_summary=err_txt,
+                        status="failed",
+                    )
+                except SupabaseDBError:
+                    pass
                 yield sse({"type": "error_found", "output": combined_output,
-                           "error_text": stderr.strip() or stdout.strip(),
+                           "error_text": err_txt,
                            "message": "Error detected"})
         except Exception as e:
             yield sse({"type": "error_found", "output": "", "error_text": str(e),
@@ -2243,6 +2562,18 @@ Use the FIX_FILE and FIXED_CODE format."""
             fix_file, fixed_code = agent.parse_fix_from_response(response or "")
 
             if not fix_file or not fixed_code:
+                try:
+                    get_supabase_db().upsert_code_healer_history(
+                        current_user,
+                        session_id=req.session_id,
+                        project_name=getattr(agent, "folder_path", "project"),
+                        project_type=getattr(agent, "proj_type", "unknown"),
+                        error_summary=req.error_text,
+                        diagnosis_summary=str(response or "")[:2000],
+                        status="no_fix",
+                    )
+                except SupabaseDBError:
+                    pass
                 yield sse({"type": "no_fix", "message": "AI explained the issue but couldn't extract a valid file patch.",
                            "explanation": response})
                 return
@@ -2253,6 +2584,22 @@ Use the FIX_FILE and FIXED_CODE format."""
 
             # Extract explanation (text before FIX_FILE:)
             explanation = (response or "").split("FIX_FILE:")[0].strip()
+
+            added_cnt = len([d for d in diff if d.get("type") == "added"])
+            rem_cnt = len([d for d in diff if d.get("type") == "removed"])
+            try:
+                get_supabase_db().upsert_code_healer_history(
+                    current_user,
+                    session_id=req.session_id,
+                    project_name=getattr(agent, "folder_path", "project"),
+                    project_type=getattr(agent, "proj_type", "unknown"),
+                    error_summary=req.error_text,
+                    diagnosis_summary=explanation[:2000],
+                    fix_summary=f"{os.path.basename(fix_file)} (+{added_cnt}/-{rem_cnt} lines)",
+                    status="diagnosed",
+                )
+            except SupabaseDBError:
+                pass
 
             yield sse({
                 "type": "fix_ready",
@@ -2301,6 +2648,17 @@ async def ch_apply(
         result = res.get("result", {})
         backup_file = result.get("backup_file", (agent.last_fix_file or "") + ".bak")
         agent.update_file_content(agent.last_fix_file, agent.last_fix_code)
+        try:
+            get_supabase_db().upsert_code_healer_history(
+                current_user,
+                session_id=req.session_id,
+                project_name=getattr(agent, "folder_path", "project"),
+                project_type=getattr(agent, "proj_type", "unknown"),
+                fix_summary=f"Applied patch to {os.path.basename(agent.last_fix_file or '')}",
+                status="applied",
+            )
+        except SupabaseDBError as db_err:
+            raise db_error_to_http(db_err)
         return {
             "success": True,
             "message": result.get("message", "Fix applied successfully"),
@@ -2322,6 +2680,17 @@ async def ch_apply(
         raise HTTPException(status_code=400, detail=message)
 
     backup_file = (agent.last_fix_file or "") + ".bak"
+    try:
+        get_supabase_db().upsert_code_healer_history(
+            current_user,
+            session_id=req.session_id,
+            project_name=getattr(agent, "folder_path", "project"),
+            project_type=getattr(agent, "proj_type", "unknown"),
+            fix_summary=f"Applied patch to {os.path.basename(agent.last_fix_file or '')}",
+            status="applied",
+        )
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
     return {
         "success": True,
         "message": message,
@@ -2350,6 +2719,20 @@ async def ch_chat(
         original_code = await _read_original_file_for_diff(agent, fix_file, user_id=current_user.user_id)
         diff = _compute_diff(original_code, fixed_code, fix_file)
         explanation = (reply or "").split("FIX_FILE:")[0].strip()
+        added_cnt = len([d for d in diff if d.get("type") == "added"])
+        rem_cnt = len([d for d in diff if d.get("type") == "removed"])
+        try:
+            get_supabase_db().upsert_code_healer_history(
+                current_user,
+                session_id=req.session_id,
+                project_name=getattr(agent, "folder_path", "project"),
+                project_type=getattr(agent, "proj_type", "unknown"),
+                diagnosis_summary=explanation[:2000],
+                fix_summary=f"{os.path.basename(fix_file)} (+{added_cnt}/-{rem_cnt} lines)",
+                status="diagnosed",
+            )
+        except SupabaseDBError:
+            pass
         return {
             "reply": reply,
             "fix_ready": True,
@@ -2375,6 +2758,37 @@ async def ch_update_run_command(
     return {"success": True}
 
 
+@app.get("/api/code-healer/history")
+async def ch_history_list(
+    limit: int = 15,
+    offset: int = 0,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """List persistent lightweight Code Healer fix/session records for the current user."""
+    try:
+        rows = get_supabase_db().list_code_healer_history(current_user, limit=limit + 1, offset=offset)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    page_limit = max(1, min(limit, 50))
+    return {"items": rows[:page_limit], "has_more": len(rows) > page_limit}
+
+
+@app.delete("/api/code-healer/history/{record_id}")
+async def ch_history_delete(
+    record_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Delete a persisted Code Healer history record owned by the current user."""
+    if not is_uuid(record_id):
+        raise HTTPException(status_code=400, detail="Invalid history record identifier.")
+    try:
+        deleted = get_supabase_db().delete_code_healer_history(current_user, record_id)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Code Healer history record not found.")
+    return {"success": True}
+
 
 # ══════════════════════════════════════════════════════════════
 # FEATURE 9 — RESUME ENGINE
@@ -2386,6 +2800,10 @@ class BrainDumpRequest(BaseModel):
 class ResumeSaveRequest(BaseModel):
     profile: dict
     filename: Optional[str] = None
+    resume_id: Optional[str] = None
+    title: Optional[str] = None
+    template_name: str = "ats_classic"
+    preferences: Optional[dict] = None
 
 class SummaryGenRequest(BaseModel):
     profile: dict
@@ -2405,24 +2823,54 @@ class ResumeRenderRequest(BaseModel):
 
 
 @app.get("/api/resume/profiles")
-async def resume_list_profiles(current_user: AuthenticatedUser = Depends(get_current_user)):
-    """List saved resume profiles for the authenticated user."""
-    profiles = list_profiles(profiles_dir=_user_resume_dir(current_user))
-    return {"profiles": profiles}
-
-
-@app.get("/api/resume/profile/{filename}")
-async def resume_load_profile(
-    filename: str,
+async def resume_list_profiles(
+    limit: int = 50,
+    offset: int = 0,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Load a specific resume profile by filename for the authenticated user."""
-    if ".." in filename or "/" in filename or "\\" in filename:
+    """List saved resume profiles from Supabase PostgreSQL for the authenticated user."""
+    try:
+        rows = get_supabase_db().list_resumes(current_user, limit=limit, offset=offset)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    return {
+        "profiles": [r.get("slug") for r in rows if r.get("slug")],
+        "items": rows,
+    }
+
+
+@app.get("/api/resume/profile/{identifier}")
+async def resume_load_profile(
+    identifier: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Load a specific resume profile by UUID or slug for the authenticated user."""
+    if ".." in identifier or "/" in identifier or "\\" in identifier:
         raise HTTPException(status_code=400, detail="Invalid profile filename: path traversal not allowed.")
-    profile = load_profile(filename, profiles_dir=_user_resume_dir(current_user))
-    if profile is None:
+    try:
+        row = get_supabase_db().get_resume(current_user, identifier)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    if not row:
         raise HTTPException(status_code=404, detail="Profile not found.")
-    return profile
+    return row.get("content") or {}
+
+
+@app.get("/api/resume/record/{identifier}")
+async def resume_load_record(
+    identifier: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Load full resume metadata (UUID, title, slug, template_name, preferences, timestamps) + content."""
+    if ".." in identifier or "/" in identifier or "\\" in identifier:
+        raise HTTPException(status_code=400, detail="Invalid profile filename: path traversal not allowed.")
+    try:
+        row = get_supabase_db().get_resume(current_user, identifier)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    if not row:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+    return row
 
 
 @app.post("/api/resume/save")
@@ -2430,14 +2878,54 @@ async def resume_save_profile(
     req: ResumeSaveRequest,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Save a resume profile into the authenticated user's isolated directory."""
+    """Save or update a resume profile in Supabase PostgreSQL under the authenticated user."""
     if req.filename and (".." in req.filename or "/" in req.filename or "\\" in req.filename):
         raise HTTPException(status_code=400, detail="Invalid profile filename: path traversal not allowed.")
+    if req.resume_id and not is_uuid(req.resume_id):
+        raise HTTPException(status_code=400, detail="Invalid resume identifier.")
     try:
-        path = save_profile(req.profile, req.filename, profiles_dir=_user_resume_dir(current_user))
-        return {"success": True, "path": str(path), "filename": os.path.basename(str(path))}
+        row = get_supabase_db().upsert_resume(
+            current_user,
+            profile=req.profile,
+            filename=req.filename,
+            resume_id=req.resume_id,
+            title=req.title,
+            template_name=req.template_name,
+            preferences=req.preferences,
+        )
+        slug = row.get("slug") or "untitled_resume.json"
+        rec_id = row.get("id") or ""
+        return {
+            "success": True,
+            "id": rec_id,
+            "slug": slug,
+            "title": row.get("title") or slug,
+            "template_name": row.get("template_name") or req.template_name,
+            "path": f"supabase://resumes/{rec_id}",
+            "filename": slug,
+            "updated_at": row.get("updated_at"),
+        }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+
+
+@app.delete("/api/resume/profile/{identifier}")
+async def resume_delete_profile(
+    identifier: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Delete a saved resume owned by the authenticated user (unlinks any Radar reference gracefully)."""
+    if ".." in identifier or "/" in identifier or "\\" in identifier:
+        raise HTTPException(status_code=400, detail="Invalid profile filename: path traversal not allowed.")
+    try:
+        deleted = get_supabase_db().delete_resume(current_user, identifier)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+    return {"success": True}
 
 
 @app.post("/api/resume/brain-dump")
@@ -2542,6 +3030,10 @@ async def resume_import_pdf(
                 detail="Extracted PDF text, but AI could not structure it. Try AI Brain Dump or retry."
             )
         return {"profile": profile, "chars_extracted": len(raw_text), "raw_text": raw_text[:4000]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"PDF import failed: {str(e)}")
     finally:
         if tmp_pdf_path and os.path.exists(tmp_pdf_path):
             try:
@@ -2607,6 +3099,7 @@ from features.feature_10.core import (
 class RadarWatchlistPayload(BaseModel):
     user_name: str = ""
     current_role: str = ""
+    career_interests: list[str] = []
     target_companies: list[str] = []
     tech_stack: list[str] = ["Python", "JavaScript"]
     keywords: list[str] = []
@@ -2614,6 +3107,8 @@ class RadarWatchlistPayload(BaseModel):
     packages: list[str] = []
     npm_packages: list[str] = []
     resume_text: str = ""
+    selected_resume_id: Optional[str] = None
+    search_preferences: dict = {}
 
 
 class RadarResumeExtractRequest(BaseModel):
@@ -2621,6 +3116,7 @@ class RadarResumeExtractRequest(BaseModel):
     filename: str = "resume.pdf"
     resume_text: Optional[str] = None
     profile_filename: Optional[str] = None
+    resume_id: Optional[str] = None
     auto_save: bool = True
 
 
@@ -2630,6 +3126,10 @@ class RadarBriefRequest(BaseModel):
     save_watchlist: bool = True
 
 
+class RadarSelectResumeRequest(BaseModel):
+    resume_id: Optional[str] = None
+
+
 class RadarAskRequest(BaseModel):
     title: str
     source_type: str = "news"
@@ -2637,34 +3137,105 @@ class RadarAskRequest(BaseModel):
     watchlist: Optional[RadarWatchlistPayload] = None
 
 
-def _user_radar_paths(user: AuthenticatedUser) -> tuple[str, str]:
-    """Return isolated Radar watchlist path and brief cache directory for a verified user."""
-    user_dir = os.path.join(RADAR_CACHE_DIR, "users", safe_user_namespace(user.user_id))
-    os.makedirs(user_dir, exist_ok=True)
-    return os.path.join(user_dir, "watchlist.json"), user_dir
+def _row_to_watchlist_dict(row: Optional[dict]) -> dict:
+    """Normalize a `radar_preferences` DB row (or None) into API watchlist fields."""
+    if not row:
+        base = radar_normalize_watchlist(RADAR_DEFAULT_WATCHLIST)
+        base["selected_resume_id"] = None
+        base["search_preferences"] = {}
+        return base
+    raw = {
+        "user_name": row.get("user_name") or "",
+        "current_role": row.get("target_role") or row.get("current_role") or "",
+        "career_interests": row.get("career_interests") or [],
+        "target_companies": row.get("target_companies") or [],
+        "tech_stack": row.get("tech_stack") or ["Python", "JavaScript"],
+        "keywords": row.get("keywords") or [],
+        "subreddits": row.get("subreddits") or ["programming", "Python", "webdev"],
+        "packages": row.get("packages") or [],
+        "npm_packages": row.get("npm_packages") or [],
+        "resume_text": row.get("resume_excerpt") or row.get("resume_text") or "",
+    }
+    norm = radar_normalize_watchlist(raw)
+    norm["selected_resume_id"] = row.get("selected_resume_id")
+    norm["search_preferences"] = dict(row.get("search_preferences") or {})
+    return norm
 
 
-def _get_current_radar_watchlist(watchlist_path: Optional[str] = None) -> dict:
-    loaded = radar_load_watchlist(watchlist_path=watchlist_path)
-    if loaded is not None:
-        return loaded
-    return radar_normalize_watchlist(RADAR_DEFAULT_WATCHLIST)
+def _resolve_radar_state(user: AuthenticatedUser) -> tuple[dict, Optional[dict], Optional[dict]]:
+    """
+    Resolve user's persistent `radar_preferences` row plus live minimal context from any
+    linked `public.resumes` record (`selected_resume_id`) without duplicating resume blobs.
+    Returns `(effective_watchlist, selected_resume_meta, raw_pref_row)`.
+    """
+    db = get_supabase_db()
+    pref_row = db.get_radar_preferences(user)
+    wl = _row_to_watchlist_dict(pref_row)
+    selected_resume_meta: Optional[dict] = None
+    linked_id = wl.get("selected_resume_id")
+
+    if linked_id:
+        resume_row = db.get_resume(user, linked_id)
+        if resume_row:
+            ctx = build_minimal_resume_context(resume_row)
+            if ctx["excerpt"]:
+                wl["resume_text"] = ctx["excerpt"]
+            if not wl.get("user_name") and ctx["user_name"]:
+                wl["user_name"] = ctx["user_name"]
+            if not wl.get("current_role") and ctx["current_role"]:
+                wl["current_role"] = ctx["current_role"]
+            selected_resume_meta = {
+                "id": resume_row.get("id"),
+                "title": resume_row.get("title"),
+                "slug": resume_row.get("slug"),
+                "full_name": resume_row.get("full_name"),
+                "target_title": resume_row.get("target_title"),
+                "template_name": resume_row.get("template_name"),
+                "updated_at": resume_row.get("updated_at"),
+            }
+        else:
+            # Handle deleted or inaccessible resume gracefully without crashing Radar
+            wl["selected_resume_id"] = None
+
+    return wl, selected_resume_meta, pref_row
+
+
+def _assert_owned_resume_for_radar(user: AuthenticatedUser, resume_identifier: Optional[str]) -> Optional[dict]:
+    """Validate ownership before storing `selected_resume_id` into `radar_preferences`."""
+    if not resume_identifier:
+        return None
+    if ".." in resume_identifier or "/" in resume_identifier or "\\" in resume_identifier:
+        raise HTTPException(status_code=400, detail="Invalid resume identifier.")
+    resume_row = get_supabase_db().get_resume(user, resume_identifier)
+    if not resume_row:
+        raise HTTPException(status_code=404, detail="Selected Resume Engine profile was not found or belongs to another account.")
+    return resume_row
 
 
 @app.get("/api/radar/watchlist")
 async def get_radar_watchlist(current_user: AuthenticatedUser = Depends(get_current_user)):
-    """Return saved ALOA Radar developer watchlist, resume status, and today's cache state."""
-    wl_path, cache_dir = _user_radar_paths(current_user)
-    wl = _get_current_radar_watchlist(wl_path)
-    cached = radar_load_cache(cache_dir=cache_dir)
+    """Return saved ALOA Radar developer watchlist, linked resume metadata, and today's cache state."""
+    try:
+        wl, selected_resume_meta, pref_row = _resolve_radar_state(current_user)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+
     fp = radar_watchlist_fingerprint(wl)
-    cache_fresh = bool(cached and (cached.get("watchlist_hash") is None or cached.get("watchlist_hash") == fp))
+    today_iso = date.today().isoformat()
+    cached_brief = pref_row.get("cached_brief") if pref_row else None
+    cache_fresh = bool(
+        pref_row
+        and cached_brief
+        and str(pref_row.get("cached_brief_date") or "") == today_iso
+        and (pref_row.get("cached_watchlist_hash") is None or pref_row.get("cached_watchlist_hash") == fp)
+    )
     return {
         "watchlist": wl,
-        "has_resume": bool((wl.get("resume_text") or "").strip()),
+        "selected_resume": selected_resume_meta,
+        "has_resume": bool((wl.get("resume_text") or "").strip() or selected_resume_meta),
         "resume_chars": len((wl.get("resume_text") or "").strip()),
         "cache_available": cache_fresh,
-        "cached_at": cached.get("cached_at") if cache_fresh else None,
+        "cached_at": pref_row.get("cached_at") if (pref_row and cache_fresh) else None,
     }
 
 
@@ -2674,10 +3245,51 @@ async def update_radar_watchlist(
     req: RadarWatchlistPayload,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Persist personalized ALOA Radar watchlist and optional resume text for the current user."""
-    wl_path, _ = _user_radar_paths(current_user)
-    saved = radar_save_watchlist(req.model_dump(), watchlist_path=wl_path)
-    return {"success": True, "watchlist": saved}
+    """Persist personalized ALOA Radar watchlist and optional linked resume reference."""
+    try:
+        selected_resume_id = req.selected_resume_id
+        if selected_resume_id:
+            owned_resume = _assert_owned_resume_for_radar(current_user, selected_resume_id)
+            selected_resume_id = owned_resume["id"]
+        payload = req.model_dump()
+        payload["selected_resume_id"] = selected_resume_id
+        saved_row = get_supabase_db().upsert_radar_preferences(current_user, payload)
+        wl, selected_resume_meta, _ = _resolve_radar_state(current_user)
+        return {
+            "success": True,
+            "watchlist": wl,
+            "selected_resume": selected_resume_meta,
+            "updated_at": saved_row.get("updated_at"),
+        }
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+
+
+@app.post("/api/radar/select-resume")
+async def radar_select_resume(
+    req: RadarSelectResumeRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Link or unlink an owned Resume Engine profile directly for ALOA Radar personalization."""
+    try:
+        target_resume = _assert_owned_resume_for_radar(current_user, req.resume_id) if req.resume_id else None
+        wl, _, _ = _resolve_radar_state(current_user)
+        payload = {
+            **wl,
+            "selected_resume_id": target_resume["id"] if target_resume else None,
+        }
+        if target_resume:
+            ctx = build_minimal_resume_context(target_resume)
+            if ctx["user_name"]:
+                payload["user_name"] = ctx["user_name"]
+            if ctx["current_role"]:
+                payload["current_role"] = ctx["current_role"]
+            payload["resume_text"] = ""
+        get_supabase_db().upsert_radar_preferences(current_user, payload)
+        updated_wl, selected_resume_meta, _ = _resolve_radar_state(current_user)
+        return {"success": True, "watchlist": updated_wl, "selected_resume": selected_resume_meta}
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
 
 
 @app.post("/api/radar/extract-from-resume")
@@ -2689,23 +3301,43 @@ async def radar_extract_from_resume(
     import base64
     loop = asyncio.get_event_loop()
     resume_text = ""
-    wl_path, _ = _user_radar_paths(current_user)
-    seeded_existing = _get_current_radar_watchlist(wl_path)
+    linked_resume_id: Optional[str] = None
 
-    if req.profile_filename:
+    try:
+        seeded_existing, _, _ = _resolve_radar_state(current_user)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+
+    target_profile_ident = req.resume_id or req.profile_filename
+    if target_profile_ident:
+        if ".." in target_profile_ident or "/" in target_profile_ident or "\\" in target_profile_ident:
+            raise HTTPException(status_code=400, detail="Invalid profile filename: path traversal not allowed.")
+        prof: Optional[dict] = None
         try:
-            prof = await loop.run_in_executor(
-                None,
-                load_profile,
-                req.profile_filename,
-                _user_resume_dir(current_user),
-            )
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except FileNotFoundError:
-            raise HTTPException(status_code=404, detail="Selected Resume Engine profile was not found.")
+            resume_row = get_supabase_db().get_resume(current_user, target_profile_ident)
+            if resume_row:
+                linked_resume_id = resume_row.get("id")
+                prof = resume_row.get("content") or {}
+        except SupabaseDBError as db_err:
+            raise db_error_to_http(db_err)
+
+        # Support unit tests that patch `load_profile` directly without seeding DB rows
+        if prof is None:
+            try:
+                prof = await loop.run_in_executor(
+                    None,
+                    load_profile,
+                    target_profile_ident,
+                    _user_resume_dir(current_user),
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            except FileNotFoundError:
+                prof = None
+
         if prof is None:
             raise HTTPException(status_code=404, detail="Selected Resume Engine profile was not found.")
+
         resume_text = radar_profile_to_resume_text(prof)
         p_info = prof.get("personal") or {}
         prof_skills = [
@@ -2759,12 +3391,24 @@ async def radar_extract_from_resume(
     )
     field_summary = extracted.pop("field_summary", "")
     clean_wl = radar_normalize_watchlist(extracted)
+    if linked_resume_id:
+        clean_wl["selected_resume_id"] = linked_resume_id
+    else:
+        clean_wl["selected_resume_id"] = None
+
+    selected_resume_meta: Optional[dict] = None
     if req.auto_save:
-        clean_wl = radar_save_watchlist(clean_wl, watchlist_path=wl_path)
+        try:
+            get_supabase_db().upsert_radar_preferences(current_user, clean_wl)
+            saved_wl, selected_resume_meta, _ = _resolve_radar_state(current_user)
+            clean_wl = saved_wl
+        except SupabaseDBError as db_err:
+            raise db_error_to_http(db_err)
 
     return {
         "success": True,
         "watchlist": clean_wl,
+        "selected_resume": selected_resume_meta,
         "field_summary": field_summary,
         "resume_chars": len(clean_wl.get("resume_text", "")),
     }
@@ -2776,10 +3420,40 @@ async def get_radar_brief(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Return tech trend intelligence brief from HN, Dev.to, GitHub, Google News, PyPI, npm, and AI."""
+    try:
+        watchlist, _, pref_row = _resolve_radar_state(current_user)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+
+    fp = radar_watchlist_fingerprint(watchlist)
+    today_iso = date.today().isoformat()
+    if (
+        not force_refresh
+        and pref_row
+        and pref_row.get("cached_brief")
+        and str(pref_row.get("cached_brief_date") or "") == today_iso
+        and (pref_row.get("cached_watchlist_hash") is None or pref_row.get("cached_watchlist_hash") == fp)
+    ):
+        cached = dict(pref_row["cached_brief"])
+        cached["from_cache"] = True
+        return cached
+
     loop = asyncio.get_event_loop()
-    wl_path, cache_dir = _user_radar_paths(current_user)
-    watchlist = _get_current_radar_watchlist(wl_path)
-    brief = await loop.run_in_executor(None, radar_build_brief, watchlist, force_refresh, cache_dir)
+    brief = await loop.run_in_executor(
+        None,
+        lambda: radar_build_brief(watchlist, force_refresh=True, use_disk_cache=False),
+    )
+    if brief:
+        try:
+            get_supabase_db().update_radar_brief_cache(
+                current_user,
+                brief_date=today_iso,
+                watchlist_hash=brief.get("watchlist_hash") or fp,
+                brief=brief,
+                cached_at=brief.get("cached_at") or datetime.now().isoformat(),
+            )
+        except SupabaseDBError:
+            pass
     return brief or {"error": True, "message": "Could not build radar brief."}
 
 
@@ -2790,21 +3464,56 @@ async def post_radar_brief(
 ):
     """Save optional watchlist overrides and generate/return personalized ALOA Radar intelligence brief."""
     loop = asyncio.get_event_loop()
-    wl_path, cache_dir = _user_radar_paths(current_user)
-    if req and req.watchlist is not None:
-        wl_dict = req.watchlist.model_dump()
-        watchlist = (
-            radar_save_watchlist(wl_dict, watchlist_path=wl_path)
-            if req.save_watchlist
-            else radar_normalize_watchlist(wl_dict)
-        )
-    else:
-        watchlist = _get_current_radar_watchlist(wl_path)
+    db = get_supabase_db()
+    try:
+        if req and req.watchlist is not None:
+            wl_dict = req.watchlist.model_dump()
+            if wl_dict.get("selected_resume_id"):
+                owned = _assert_owned_resume_for_radar(current_user, wl_dict["selected_resume_id"])
+                wl_dict["selected_resume_id"] = owned["id"]
+            if req.save_watchlist:
+                db.upsert_radar_preferences(current_user, wl_dict)
+                watchlist, _, pref_row = _resolve_radar_state(current_user)
+            else:
+                watchlist = radar_normalize_watchlist(wl_dict)
+                pref_row = None
+        else:
+            watchlist, _, pref_row = _resolve_radar_state(current_user)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
 
     force = req.force_refresh if req else False
-    brief = await loop.run_in_executor(None, radar_build_brief, watchlist, force, cache_dir)
+    fp = radar_watchlist_fingerprint(watchlist)
+    today_iso = date.today().isoformat()
+
+    if (
+        not force
+        and pref_row
+        and pref_row.get("cached_brief")
+        and str(pref_row.get("cached_brief_date") or "") == today_iso
+        and (pref_row.get("cached_watchlist_hash") is None or pref_row.get("cached_watchlist_hash") == fp)
+    ):
+        cached = dict(pref_row["cached_brief"])
+        cached["from_cache"] = True
+        return {"brief": cached, "watchlist": watchlist}
+
+    brief = await loop.run_in_executor(
+        None,
+        lambda: radar_build_brief(watchlist, force_refresh=True, use_disk_cache=False),
+    )
     if not brief:
         raise HTTPException(status_code=502, detail="Could not build radar intelligence brief.")
+
+    try:
+        db.update_radar_brief_cache(
+            current_user,
+            brief_date=today_iso,
+            watchlist_hash=brief.get("watchlist_hash") or fp,
+            brief=brief,
+            cached_at=brief.get("cached_at") or datetime.now().isoformat(),
+        )
+    except SupabaseDBError:
+        pass
     return {"brief": brief, "watchlist": watchlist}
 
 
@@ -2817,8 +3526,13 @@ async def radar_ask_item(
     title = (req.title or "").strip()
     if len(title) < 3:
         raise HTTPException(status_code=400, detail="Headline or package title is required.")
-    wl_path, _ = _user_radar_paths(current_user)
-    wl = radar_normalize_watchlist(req.watchlist.model_dump()) if req.watchlist else _get_current_radar_watchlist(wl_path)
+    try:
+        if req.watchlist is not None:
+            wl = radar_normalize_watchlist(req.watchlist.model_dump())
+        else:
+            wl, _, _ = _resolve_radar_state(current_user)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
     loop = asyncio.get_event_loop()
     explanation = await loop.run_in_executor(
         None,
@@ -3452,6 +4166,95 @@ async def auto_deploy_delete_workspace(
     return {"success": True}
 
 
+def _safe_deploy_err(raw_msg: str, *tokens: str) -> str:
+    msg = str(raw_msg or "")
+    for tok in tokens:
+        t = (tok or "").strip()
+        if t:
+            msg = msg.replace(t, "[REDACTED]")
+    return sanitize_history_text(msg, max_len=2500, strip_paths=True)
+
+
+def _record_deploy_start(
+    user: AuthenticatedUser,
+    project_name: str,
+    framework: str,
+    platform: str,
+    github_url: str = "",
+    metadata: Optional[dict] = None,
+) -> Optional[str]:
+    try:
+        row = get_supabase_db().create_deployment_history(
+            user,
+            project_name=project_name,
+            framework=framework,
+            deployment_platform=platform,
+            deployment_status="pending",
+            github_url=github_url or None,
+            metadata=metadata or {},
+        )
+        return row.get("id")
+    except SupabaseDBError:
+        return None
+
+
+def _record_deploy_finish(
+    user: AuthenticatedUser,
+    record_id: Optional[str],
+    status: str,
+    deployment_url: Optional[str] = None,
+    backend_url: Optional[str] = None,
+    github_url: Optional[str] = None,
+    error_summary: str = "",
+) -> None:
+    if not record_id:
+        return
+    try:
+        get_supabase_db().update_deployment_history(
+            user,
+            record_id=record_id,
+            deployment_status=status,
+            deployment_url=deployment_url,
+            backend_url=backend_url,
+            github_url=github_url,
+            error_summary=error_summary,
+        )
+    except SupabaseDBError:
+        pass
+
+
+@app.get("/api/auto-deployer/history")
+async def auto_deploy_history_list(
+    limit: int = 15,
+    offset: int = 0,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """List persistent Auto-Deployer history records owned by the authenticated user."""
+    try:
+        rows = get_supabase_db().list_deployment_history(current_user, limit=limit + 1, offset=offset)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    page_limit = max(1, min(limit, 50))
+    return {"items": rows[:page_limit], "has_more": len(rows) > page_limit}
+
+
+@app.delete("/api/auto-deployer/history/{record_id}")
+async def auto_deploy_history_delete(
+    record_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Delete a persisted Auto-Deployer history entry owned by the authenticated user."""
+    if not is_uuid(record_id):
+        raise HTTPException(status_code=400, detail="Invalid deployment history identifier.")
+    try:
+        deleted = get_supabase_db().delete_deployment_history(current_user, record_id)
+    except SupabaseDBError as db_err:
+        raise db_error_to_http(db_err)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Deployment history record not found.")
+    return {"success": True}
+
+
 @app.post("/api/auto-deployer/detect")
 async def auto_deploy_detect(
     req: AutoDeployDetectRequest,
@@ -3611,6 +4414,23 @@ async def auto_deploy_stream(
         plan.env_vars = merged_env
 
         repo_name = req.repo_name.strip() or plan.project_name
+        platform_label = "fullstack" if plan.deploy_target == "both" else (
+            plan.deploy_target if plan.deploy_target in ("vercel", "render", "github") else "vercel"
+        )
+        history_id = _record_deploy_start(
+            current_user,
+            project_name=repo_name,
+            framework=plan.framework_display,
+            platform=platform_label,
+            github_url=req.github_repo_url.strip(),
+            metadata={
+                "build_command": plan.build_command,
+                "start_command": plan.start_command,
+                "deploy_target": plan.deploy_target,
+                "source_kind": source_kind,
+                "env_var_keys": sorted(str(k) for k in merged_env.keys()),
+            },
+        )
         yield _sse_event({"type": "step", "index": 0, "status": "done",
                           "title": "Project analyzed",
                           "detail": f"{plan.framework_display} → {plan.deploy_target.upper()}"})
@@ -3628,6 +4448,10 @@ async def auto_deploy_stream(
                 "Deploy via ALOA Auto-Deployer", github_url
             )
             if not gh_res.success:
+                _record_deploy_finish(
+                    current_user, history_id, "failed",
+                    error_summary=_safe_deploy_err(gh_res.error, req.github_pat, req.vercel_token, req.render_api_key),
+                )
                 yield _sse_event({"type": "error", "step": "github",
                                    "message": "GitHub push failed", "detail": gh_res.error})
                 return
@@ -3643,6 +4467,10 @@ async def auto_deploy_stream(
                               "title": "Using GitHub repository", "detail": github_url, "url": github_url})
         else:
             if plan.deploy_target in ("render", "both"):
+                _record_deploy_finish(
+                    current_user, history_id, "failed",
+                    error_summary="GitHub PAT or Repo URL required for Render deployment.",
+                )
                 yield _sse_event({"type": "error", "step": "github",
                                    "message": "GitHub PAT or Repo URL required for Render",
                                    "detail": "Render pulls source code directly from GitHub."})
@@ -3672,6 +4500,11 @@ async def auto_deploy_stream(
                 yield _sse_event({"type": "step", "index": render_idx, "status": "error",
                                   "title": "Render deploy failed", "detail": f"{render_res.error}\n\n{advice[:250]}"})
                 if deploy_target == "render":
+                    _record_deploy_finish(
+                        current_user, history_id, "failed",
+                        github_url=github_url,
+                        error_summary=_safe_deploy_err(render_res.error, req.github_pat, req.vercel_token, req.render_api_key),
+                    )
                     yield _sse_event({"type": "error", "message": "Render deployment failed", "detail": render_res.error})
                     return
             else:
@@ -3695,6 +4528,12 @@ async def auto_deploy_stream(
                     None, ask_deployment_ai,
                     f"Vercel deploy failed for {plan.framework_display}: {v_res.error}"
                 )
+                _record_deploy_finish(
+                    current_user, history_id, "failed",
+                    backend_url=render_url or None,
+                    github_url=github_url or None,
+                    error_summary=_safe_deploy_err(v_res.error, req.github_pat, req.vercel_token, req.render_api_key),
+                )
                 yield _sse_event({"type": "step", "index": vercel_idx, "status": "error",
                                   "title": "Vercel deploy failed", "detail": f"{v_res.error}\n\n{advice[:250]}"})
                 yield _sse_event({"type": "error", "message": "Vercel deployment failed", "detail": v_res.error})
@@ -3713,6 +4552,13 @@ async def auto_deploy_stream(
                         final_state = "error"
                         final_detail = msg
                 if final_state == "error":
+                    _record_deploy_finish(
+                        current_user, history_id, "failed",
+                        deployment_url=vercel_url or None,
+                        backend_url=render_url or None,
+                        github_url=github_url or None,
+                        error_summary=_safe_deploy_err(final_detail, req.github_pat, req.vercel_token, req.render_api_key),
+                    )
                     yield _sse_event({"type": "step", "index": vercel_idx, "status": "error",
                                       "title": "Vercel build failed", "detail": final_detail})
                     yield _sse_event({"type": "error", "message": "Vercel build failed", "detail": final_detail})
@@ -3720,6 +4566,15 @@ async def auto_deploy_stream(
 
             yield _sse_event({"type": "step", "index": vercel_idx, "status": "done",
                               "title": "Vercel deployed!", "detail": vercel_url, "url": vercel_url})
+
+        _record_deploy_finish(
+            current_user,
+            history_id,
+            "success",
+            deployment_url=vercel_url or render_url or None,
+            backend_url=render_url or None,
+            github_url=github_url or None,
+        )
 
         yield _sse_event({
             "type": "done",
@@ -3729,6 +4584,7 @@ async def auto_deploy_stream(
             "render_url": render_url,
             "framework": plan.framework_display,
             "project_name": repo_name,
+            "history_id": history_id,
         })
 
     return StreamingResponse(
@@ -3824,6 +4680,20 @@ async def auto_deploy_fullstack(
             fe_plan.build_command = req.frontend_build_cmd
         be_plan.env_vars = {**(await loop.run_in_executor(None, parse_env_file, be_dir_actual)), **(req.env_vars or {})}
 
+        history_id = _record_deploy_start(
+            current_user,
+            project_name=base_name,
+            framework=display_name,
+            platform="fullstack",
+            github_url=(req.frontend_github_url or req.backend_github_url or req.github_repo_url).strip(),
+            metadata={
+                "build_command": f"fe:{fe_plan.build_command} | be:{be_plan.build_command}",
+                "start_command": be_plan.start_command,
+                "is_fullstack": True,
+                "env_var_keys": sorted(str(k) for k in be_plan.env_vars.keys()),
+            },
+        )
+
         yield _sse_event({"type": "step", "index": 0, "status": "done",
                           "title": "Stack mapped", "detail": display_name})
 
@@ -3844,12 +4714,20 @@ async def auto_deploy_fullstack(
                 "Deploy backend via ALOA Auto-Deployer", be_github_url
             )
             if not gh_be.success:
+                _record_deploy_finish(
+                    current_user, history_id, "failed",
+                    error_summary=_safe_deploy_err(gh_be.error, req.github_pat, req.vercel_token, req.render_api_key),
+                )
                 yield _sse_event({"type": "error", "step": "github",
                                    "message": "Backend GitHub push failed", "detail": gh_be.error})
                 return
             be_github_url = gh_be.url
             be_branch = gh_be.branch or "main"
         elif not be_github_url:
+            _record_deploy_finish(
+                current_user, history_id, "failed",
+                error_summary="Backend GitHub PAT or Repo URL required.",
+            )
             yield _sse_event({"type": "error", "step": "github",
                                "message": "Backend GitHub PAT or Repo URL required",
                                "detail": "Render needs a GitHub repo to deploy your backend."})
@@ -3870,6 +4748,11 @@ async def auto_deploy_fullstack(
         if not render_res.success:
             advice = await loop.run_in_executor(
                 None, ask_deployment_ai, f"Render backend deploy failed: {render_res.error}"
+            )
+            _record_deploy_finish(
+                current_user, history_id, "failed",
+                github_url=be_github_url,
+                error_summary=_safe_deploy_err(render_res.error, req.github_pat, req.vercel_token, req.render_api_key),
             )
             yield _sse_event({"type": "step", "index": 2, "status": "error",
                               "title": "Render deploy failed", "detail": render_res.error})
@@ -3931,6 +4814,12 @@ async def auto_deploy_fullstack(
             advice = await loop.run_in_executor(
                 None, ask_deployment_ai, f"Vercel frontend deploy failed: {v_res.error}"
             )
+            _record_deploy_finish(
+                current_user, history_id, "failed",
+                backend_url=render_url or None,
+                github_url=fe_github_url or be_github_url or None,
+                error_summary=_safe_deploy_err(v_res.error, req.github_pat, req.vercel_token, req.render_api_key),
+            )
             yield _sse_event({"type": "step", "index": 4, "status": "error",
                               "title": "Vercel deploy failed", "detail": v_res.error})
             yield _sse_event({"type": "error", "message": "Frontend Vercel deployment failed",
@@ -3950,6 +4839,13 @@ async def auto_deploy_fullstack(
                     final_state = "error"
                     final_detail = msg
             if final_state == "error":
+                _record_deploy_finish(
+                    current_user, history_id, "failed",
+                    deployment_url=vercel_url or None,
+                    backend_url=render_url or None,
+                    github_url=fe_github_url or be_github_url or None,
+                    error_summary=_safe_deploy_err(final_detail, req.github_pat, req.vercel_token, req.render_api_key),
+                )
                 yield _sse_event({"type": "step", "index": 4, "status": "error",
                                   "title": "Vercel build failed", "detail": final_detail})
                 yield _sse_event({"type": "error", "message": "Frontend Vercel build failed", "detail": final_detail})
@@ -3957,6 +4853,15 @@ async def auto_deploy_fullstack(
 
         yield _sse_event({"type": "step", "index": 4, "status": "done",
                           "title": "Frontend live on Vercel!", "detail": vercel_url, "url": vercel_url})
+
+        _record_deploy_finish(
+            current_user,
+            history_id,
+            "success",
+            deployment_url=vercel_url or None,
+            backend_url=render_url or None,
+            github_url=fe_github_url or be_github_url or None,
+        )
 
         yield _sse_event({
             "type": "done",
@@ -3968,6 +4873,7 @@ async def auto_deploy_fullstack(
             "framework": display_name,
             "project_name": base_name,
             "wire_summary": wire_info,
+            "history_id": history_id,
         })
 
     return StreamingResponse(

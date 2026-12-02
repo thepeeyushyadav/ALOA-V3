@@ -6,6 +6,7 @@ import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import DeviceStatusBadge from "@/components/DeviceStatusBadge";
+import { useAuth } from "@/components/auth/AuthProvider";
 import { API_BASE_URL } from "@/lib/api";
 
 const API = API_BASE_URL;
@@ -52,6 +53,7 @@ const PHASE_META: Record<string, { label: string; color: string }> = {
 };
 
 export default function ExamPilotPage() {
+  const { user } = useAuth();
   const [status, setStatus] = useState<PilotStatus>({
     running: false,
     phase: "idle",
@@ -61,6 +63,18 @@ export default function ExamPilotPage() {
     logs: ["Press Start Pilot, then switch to your MCQ tab."],
     last_error: null,
   });
+
+  useEffect(() => {
+    setStatus({
+      running: false,
+      phase: "idle",
+      countdown_remaining: 0,
+      solved_count: 0,
+      latest_answer: null,
+      logs: ["Press Start Pilot, then switch to your MCQ tab."],
+      last_error: null,
+    });
+  }, [user?.id]);
   const [countdownSec, setCountdownSec] = useState(10);
   const [stepDelaySec, setStepDelaySec] = useState(2.2);
   const [autoClick, setAutoClick] = useState(true);

@@ -256,6 +256,54 @@ class DeviceManager:
             ws = self.active_agents.get(agent_id)
             if ws:
                 await ws.send_json({"type": "PONG", "timestamp": time.time()})
+        elif msg_type == "RENEW_CODE":
+            new_code = await self.renew_pairing_code(agent_id)
+            ws = self.active_agents.get(agent_id)
+            if new_code and ws:
+                try:
+                    await ws.send_json(
+                        {
+                            "type": "PAIRING_CODE",
+                            "agent_id": agent_id,
+                            "pairing_code": new_code,
+                            "ttl": PAIRING_CODE_TTL_SEC,
+                        }
+                    )
+                except Exception:
+                    pass
+
+    async def renew_pairing_code(self, agent_id: str) -> Optional[str]:
+        """Generate a fresh 6-character pairing code for a connected agent and retire older codes."""
+        async with self._lock:
+            if agent_id not in self.active_agents:
+                return None
+            self._cleanup_expired_codes()
+            for code, data in list(self.pairing_codes.items()):
+                if data.get("agent_id") == agent_id:
+                    del self.pairing_codes[code]
+            code = self._generate_code()
+            while code in self.pairing_codes:
+                code = self._generate_code()
+            self.pairing_codes[code] = {
+                "agent_id": agent_id,
+                "expires_at": time.time() + PAIRING_CODE_TTL_SEC,
+                "created_at": time.time(),
+            }
+            return code
+
+    async def unpair_session(self, session_id: str, user_id: Optional[str] = None) -> dict:
+        """Unbind a browser session from its paired agent cleanly when the user disconnects."""
+        if not session_id:
+            return {"success": False, "error": "Session ID is required."}
+        async with self._lock:
+            existing_owner = self.session_owners.get(session_id)
+            if existing_owner and user_id and existing_owner != user_id:
+                return {"success": False, "error": "Forbidden: session ID belongs to another account."}
+            agent_id = self.session_bindings.pop(session_id, None)
+            self.session_owners.pop(session_id, None)
+            if agent_id and agent_id in self.agent_metadata:
+                self.agent_metadata[agent_id]["paired_sessions"].discard(session_id)
+            return {"success": True, "unpaired": bool(agent_id)}
 
 # Global singleton
 device_manager = DeviceManager()

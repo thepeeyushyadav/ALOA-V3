@@ -85,11 +85,14 @@ export default function TermsOfServicePage() {
         <p>
           <strong>ALOA V3</strong> (<strong>Autonomous Laptop Operating Agent</strong>) is a hybrid
           developer and productivity platform combining a Next.js web interface, a FastAPI cloud
-          backend, Supabase authentication and profiles, multi-provider AI reasoning pipelines, and
-          an optional Windows Companion Agent (<code>aloa_agent</code>). Modules include App Manager
-          (Winget operations), System Doctor (telemetry, process termination, temp cleanup),
-          YouTube Smart Notes, Exam Pilot (screen OCR/MCQ assistant), Code Healer, Cloud Healer,
-          Auto-Deployer, Resume Engine, ALOA Radar, and the local CLI Attendance Automator.
+          backend, Supabase authentication, PostgreSQL Row Level Security storage, private PDF
+          storage (<code>aloa-private</code>), multi-provider AI reasoning pipelines, and an optional
+          Windows Companion Agent (<code>aloa_agent</code>). Active web modules include App
+          App Manager, System Doctor, YouTube Smart Notes, Exam Pilot, Code Healer, Cloud Healer,
+          Auto-Deployer, Resume Engine, and ALOA Radar. <strong>Module 03 (Under Maintenance)</strong>{" "}
+          is currently unavailable (disabled in the web UI and returning HTTP <code>503</code> on
+          public <code>/api/module-03*</code> endpoints) while undergoing redevelopment for a future
+          automation experience.
         </p>
       </section>
 
@@ -208,7 +211,7 @@ export default function TermsOfServicePage() {
           target process names, target file paths, environment variables, and deployment plans. Even
           though Code Healer creates <code>.bak</code> backup copies when applying local diffs, you
           are solely responsible for maintaining full independent backups (such as committed Git
-          history and offline file copies) prior to using any file, spreadsheet, or system tool.
+          history and offline file copies) prior to using any file, document, or system tool.
         </p>
       </section>
 
@@ -279,10 +282,13 @@ export default function TermsOfServicePage() {
         </h2>
         <p>
           You retain all ownership rights to your original source code, prompts, resumes,
-          spreadsheets, and generated notes. By using ALOA V3, you grant the maintainers a limited,
-          temporary technical license strictly to store isolated profiles/caches and transmit your
+          documents, and generated notes. By using ALOA V3, you grant the maintainers a limited
+          technical license strictly to store your user-isolated records and optional private PDFs
+          in Supabase (notes, resumes, Radar watchlists/brief caches, and sanitized operation
+          metadata), isolate ephemeral execution workspaces on the backend host, and transmit your
           submitted inputs to the backend services, AI models, and deployment targets necessary to
-          fulfill your requests.
+          fulfill your requests. You may view or delete your saved notes, resumes, and operation
+          history entries at any time via the dashboard controls.
         </p>
       </section>
 
@@ -292,9 +298,13 @@ export default function TermsOfServicePage() {
           16. Service Availability and Modifications
         </h2>
         <p>
-          As an academic and experimental hosted deployment, ALOA V3 offers no service level
-          agreement (SLA) or uptime guarantee. Maintainers may modify, suspend, reset ephemeral
-          server caches, or discontinue modules or public endpoints at any time without prior notice.
+          As an academic and experimental hosted deployment built on free-tier cloud infrastructure,
+          ALOA V3 offers no service level agreement (SLA), uptime guarantee, or guaranteed permanent
+          retention. Ephemeral execution workspaces on the backend host are cleared automatically on
+          restarts or workspace cleanup; while supported notes, resumes, Radar preferences, and
+          sanitized histories persist in Supabase, you remain responsible for maintaining your own
+          offline copies and Git backups. Maintainers may modify, place under maintenance, reset, or
+          discontinue modules or public endpoints at any time without prior notice.
         </p>
       </section>
 

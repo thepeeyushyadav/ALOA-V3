@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import { useAuth } from "@/components/auth/AuthProvider";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 type UIState = "idle" | "thinking" | "confirm" | "executing" | "done" | "error";
@@ -52,6 +53,7 @@ const ACTION_DESCRIPTIONS: Record<string, string> = {
 
 // ── Page ─────────────────────────────────────────────────────────────────────
 export default function AppManagerPage() {
+  const { user } = useAuth();
   const [input, setInput]       = useState("");
   const [uiState, setUiState]   = useState<UIState>("idle");
   const [intent, setIntent]     = useState<Intent | null>(null);
@@ -61,6 +63,16 @@ export default function AppManagerPage() {
   const [agentOffline, setAgentOffline] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const execAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    execAbortRef.current?.abort();
+    setInput("");
+    setUiState("idle");
+    setIntent(null);
+    setSteps([]);
+    setDoneMsg("");
+    setErrorMsg({ title: "", detail: "" });
+  }, [user?.id]);
 
   // ── Ask ALOA ───────────────────────────────────────────────────────────────
   async function handleAsk(query?: string) {

@@ -53,7 +53,7 @@ It is **not** a chatbot. It is an **agent** — a system that **perceives** its 
 |---|-----------------|---------------------|
 | 1 | **App Manager** | Open, install, or uninstall any app using natural language |
 | 2 | **System Doctor** | AI-powered health dashboard + junk cleaner + process killer |
-| 3 | **Attendance Automator** | Auto-fill Excel attendance sheets in seconds |
+| 3 | **Under Maintenance** | This module is undergoing redevelopment. A new automation experience is coming soon. |
 | 4 | **YouTube Note Generator** | Convert any YouTube video into structured PDF notes |
 | 5 | **Exam Pilot** | AI reads on-screen quiz questions and auto-clicks answers |
 | 6 | **Code Healer** | Autonomous local code debugger — scan, run, fix, loop |
@@ -169,52 +169,13 @@ python main.py
 
 ---
 
-# 🎓 Automation 3 — Attendance Automator
+# 🔧 Automation 3 — Under Maintenance (Unavailable)
 
-> *30 seconds to mark attendance for an entire class.*
+> *This module is undergoing redevelopment. A new automation experience is coming soon.*
 
-### What It Does
+### Status
 
-Loads an Excel attendance sheet, displays student list, lets you mark absentees by typing **last 4 digits of enrollment or names**, and auto-saves with date-stamped columns — `P` (green) for present, `ABSENT` (red) for absent.
-
-### How It Works — Flow
-
-```mermaid
-flowchart TD
-    A["User opens file dialog → selects .xlsx"] --> B["pandas reads Enrollment + Names"]
-    B --> C["Display student list in 3-column grid"]
-    C --> D["User enters date (default: today)"]
-    D --> E["User types: '4001 4005 Smith'"]
-    E --> F["Fuzzy match against enrollment & names"]
-    F --> G{"Confirm / Add More / Reset?"}
-    G -->|Confirm| H["openpyxl writes P/ABSENT with colors"]
-    H --> I["✅ Excel saved with date column"]
-    G -->|Add More| E
-    G -->|Reset| E
-```
-
-### Example
-
-```
-File: Class_A_2026.xlsx
-Date: 22/04/2026
-
-Input: "4001 4005 Rahul"
-→ Marked Absent: Priyanshu Sharma (4001), Ananya Singh (4005), Rahul Verma (4012)
-
-[C] Confirm & Save
-→ ✅ Attendance for '22/04/2026' saved successfully.
-→ Excel now has a new column "22/04/2026" with P and ABSENT values
-```
-
-### How to Run
-
-```bash
-python main.py
-# Select [3] Attendance Automator
-# A file dialog opens — select your Excel file
-# Enter date, type absentee roll numbers, confirm
-```
+Module 03 is currently **Unavailable** and disabled across the public CLI and web interfaces while undergoing redevelopment. Internal legacy reference code remains dormant for future replacement work.
 
 ---
 
@@ -742,7 +703,7 @@ python main.py
   Available Features:
   [1] App Manager          [6] Code Healer
   [2] System Doctor        [7] Cloud Healer
-  [3] Attendance Auto      [8] Auto-Deployer
+  [3] Under Maintenance    [8] Auto-Deployer
   [4] YouTube Notes        [9] Resume Engine
   [5] Exam Pilot           [10] ALOA Radar
   [X] Exit

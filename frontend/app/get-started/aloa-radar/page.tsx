@@ -29,6 +29,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import Navbar from "@/components/Navbar";
+import { useAuth } from "@/components/auth/AuthProvider";
 import { API_BASE_URL } from "@/lib/api";
 
 const API = API_BASE_URL;
@@ -37,6 +38,7 @@ const API = API_BASE_URL;
 interface RadarWatchlist {
   user_name: string;
   current_role: string;
+  career_interests?: string[];
   target_companies: string[];
   tech_stack: string[];
   keywords: string[];
@@ -44,6 +46,18 @@ interface RadarWatchlist {
   packages: string[];
   npm_packages: string[];
   resume_text: string;
+  selected_resume_id?: string | null;
+  search_preferences?: Record<string, unknown>;
+}
+
+interface LinkedResumeMeta {
+  id: string;
+  title: string;
+  slug: string;
+  full_name?: string;
+  target_title?: string;
+  template_name?: string;
+  updated_at?: string;
 }
 
 interface HNItem {
@@ -124,6 +138,7 @@ type NewspaperSection =
 const EMPTY_WATCHLIST: RadarWatchlist = {
   user_name: "",
   current_role: "",
+  career_interests: [],
   target_companies: [],
   tech_stack: ["Python", "TypeScript", "Next.js", "FastAPI"],
   keywords: ["AI Agents", "OpenAI", "Tech Hiring"],
@@ -131,6 +146,8 @@ const EMPTY_WATCHLIST: RadarWatchlist = {
   packages: ["fastapi", "langchain", "pydantic"],
   npm_packages: ["next", "react", "typescript"],
   resume_text: "",
+  selected_resume_id: null,
+  search_preferences: {},
 };
 
 const SAMPLE_RESUME = `Aarav Mehta — Senior AI & Full-Stack Engineer
@@ -363,7 +380,9 @@ function InkTagInput({
 // MAIN NEWSPAPER FRONT PAGE
 // ═════════════════════════════════════════════════════════════════════════════
 export default function AloaRadarNewspaperPage() {
+  const { user } = useAuth();
   const [watchlist, setWatchlist] = useState<RadarWatchlist>(EMPTY_WATCHLIST);
+  const [selectedResume, setSelectedResume] = useState<LinkedResumeMeta | null>(null);
   const [brief, setBrief] = useState<RadarBrief | null>(null);
   const [initDone, setInitDone] = useState(false);
 
@@ -379,6 +398,7 @@ export default function AloaRadarNewspaperPage() {
   const [extracting, setExtracting] = useState(false);
   const [extractNotice, setExtractNotice] = useState("");
   const [savedProfiles, setSavedProfiles] = useState<string[]>([]);
+  const [savedResumeItems, setSavedResumeItems] = useState<LinkedResumeMeta[]>([]);
   const [loadingBrief, setLoadingBrief] = useState(false);
   const [savingWl, setSavingWl] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -401,15 +421,18 @@ export default function AloaRadarNewspaperPage() {
       if (profRes.ok) {
         const pd = await profRes.json();
         setSavedProfiles((pd.profiles || []).filter((f: string) => f !== "passwd.json"));
+        setSavedResumeItems(((pd.items || []) as LinkedResumeMeta[]).filter((r) => r.slug !== "passwd.json"));
       }
       if (wlRes.ok) {
         const wd = await wlRes.json();
         const loaded: RadarWatchlist = {
           ...EMPTY_WATCHLIST,
           ...(wd.watchlist || {}),
+          career_interests: wd.watchlist?.career_interests || [],
           npm_packages: wd.watchlist?.npm_packages || [],
         };
         setWatchlist(loaded);
+        setSelectedResume(wd.selected_resume || null);
         if (loaded.resume_text) setResumeDraft(loaded.resume_text);
       }
       // Automatically open today's edition (uses cache if fresh, or crawls cleanly)
@@ -431,9 +454,25 @@ export default function AloaRadarNewspaperPage() {
     }
   }, []);
 
+  // Reset Radar caches/state on account switch or sign-out
   useEffect(() => {
-    loadInitialState();
-  }, [loadInitialState]);
+    setWatchlist(EMPTY_WATCHLIST);
+    setSelectedResume(null);
+    setBrief(null);
+    setSavedProfiles([]);
+    setSavedResumeItems([]);
+    setResumeDraft("");
+    setActiveAskTitle("");
+    setAskAnswer("");
+    setExtractNotice("");
+    setErrorMsg("");
+    setInitDone(false);
+    if (user?.id) {
+      void loadInitialState();
+    } else {
+      setInitDone(true);
+    }
+  }, [user?.id, loadInitialState]);
 
   // ── Resume Extractors ─────────────────────────────────────────────────────
   const handleExtractFromPdf = async (files: FileList | null) => {
@@ -470,25 +509,52 @@ export default function AloaRadarNewspaperPage() {
     }
   };
 
-  const handleExtractFromProfile = async (filename: string) => {
+  const handleExtractFromProfile = async (identifier: string, label?: string) => {
     setErrorMsg("");
     setExtractNotice("");
     setExtracting(true);
     try {
+      const isId = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(identifier);
       const res = await fetch(`${API}/api/radar/extract-from-resume`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile_filename: filename, auto_save: true }),
+        body: JSON.stringify(
+          isId ? { resume_id: identifier, auto_save: true } : { profile_filename: identifier, auto_save: true }
+        ),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to sync saved Resume Engine profile.");
       setWatchlist({ ...EMPTY_WATCHLIST, ...data.watchlist });
+      setSelectedResume(data.selected_resume || null);
       setResumeDraft(data.watchlist?.resume_text || "");
-      setExtractNotice(`Synced profile "${filename}" into Editorial Desk Watchlist.`);
+      setExtractNotice(
+        `Linked "${label || data.selected_resume?.title || identifier}" into Editorial Desk Watchlist.`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Profile import failed.");
     } finally {
       setExtracting(false);
+    }
+  };
+
+  const handleUnlinkResume = async () => {
+    setErrorMsg("");
+    setSavingWl(true);
+    try {
+      const res = await fetch(`${API}/api/radar/select-resume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resume_id: null }),
+      });
+      if (!res.ok) throw new Error("Could not unlink saved resume.");
+      const data = await res.json();
+      setWatchlist({ ...EMPTY_WATCHLIST, ...data.watchlist });
+      setSelectedResume(null);
+      setExtractNotice("Unlinked Resume Engine profile from ALOA Radar.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to unlink resume.");
+    } finally {
+      setSavingWl(false);
     }
   };
 
@@ -1027,28 +1093,53 @@ export default function AloaRadarNewspaperPage() {
                   )}
                 </button>
 
-                {savedProfiles.length > 0 && (
-                  <div className="space-y-1.5">
+                {(savedResumeItems.length > 0 || savedProfiles.length > 0) && (
+                  <div className="space-y-2 border border-[#D4D4D8] bg-white p-3">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="font-bold uppercase tracking-wider text-[#3F3F46]">
-                        Sync Feature 9 Resume Profile
+                        Link Saved Resume Engine Profile
                       </span>
                       <Link href="/get-started/resume-engine" className="text-[#BB1919] font-semibold hover:underline">
                         Open Resume Studio →
                       </Link>
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {savedProfiles.map((fname) => (
+                    {selectedResume && (
+                      <div className="flex items-center justify-between gap-2 bg-[#F8F7F4] border border-emerald-700/25 px-2.5 py-1.5 text-[11px]">
+                        <span className="text-emerald-800 font-medium truncate">
+                          Synced live: <strong>{selectedResume.title}</strong>
+                        </span>
                         <button
-                          key={fname}
                           type="button"
-                          disabled={extracting}
-                          onClick={() => handleExtractFromProfile(fname)}
-                          className="border border-[#D4D4D8] bg-white hover:border-[#141414] px-2.5 py-1 text-[11px] font-mono text-[#141414] transition-colors"
+                          onClick={() => void handleUnlinkResume()}
+                          disabled={savingWl}
+                          className="text-[#BB1919] font-semibold hover:underline shrink-0"
                         >
-                          {fname}
+                          Unlink
                         </button>
-                      ))}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5">
+                      {(savedResumeItems.length > 0
+                        ? savedResumeItems
+                        : savedProfiles.map((slug) => ({ id: slug, title: slug, slug }))
+                      ).map((rec) => {
+                        const activeLink = Boolean(selectedResume && selectedResume.id === rec.id);
+                        return (
+                          <button
+                            key={rec.id || rec.slug}
+                            type="button"
+                            disabled={extracting}
+                            onClick={() => void handleExtractFromProfile(rec.id || rec.slug, rec.title)}
+                            className={`border px-2.5 py-1 text-[11px] font-mono transition-colors ${
+                              activeLink
+                                ? "border-[#141414] bg-[#141414] text-white"
+                                : "border-[#D4D4D8] bg-white hover:border-[#141414] text-[#141414]"
+                            }`}
+                          >
+                            {rec.title || rec.slug}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -1160,6 +1251,15 @@ export default function AloaRadarNewspaperPage() {
                     presets={["next", "react", "typescript", "tailwindcss"]}
                   />
                 </div>
+
+                <InkTagInput
+                  label="Career Interests"
+                  hint="Domains & career tracks"
+                  items={watchlist.career_interests || []}
+                  onChange={(next) => setWatchlist({ ...watchlist, career_interests: next })}
+                  placeholder="AI Systems, Distributed Backends, Developer Tools…"
+                  presets={["AI Agents", "Distributed Systems", "Cloud Infrastructure", "Full-Stack"]}
+                />
 
                 <div className="pt-2 flex justify-end border-t border-[#D4D4D8]">
                   <button
@@ -2005,7 +2105,7 @@ export default function AloaRadarNewspaperPage() {
               Copyright © 2026 ALOA Radar Intelligence Desk. Personalized developer news &amp; release chronicle.
             </span>
             <span>
-              Public RSS &amp; registry sources · Watchlist stored privately on your machine
+              Public RSS &amp; registry sources · Preferences saved securely in your Supabase account
             </span>
           </div>
         </div>

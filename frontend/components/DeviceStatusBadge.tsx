@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Laptop, CheckCircle2, AlertCircle, X, Download } from "lucide-react";
-import { API_BASE_URL, authorizedFetch } from "@/lib/api";
+import { Laptop, CheckCircle2, AlertCircle, X, Download, Copy, Check } from "lucide-react";
+import { API_BASE_URL, authorizedFetch, getWsUrl } from "@/lib/api";
 import { useAuth } from "@/components/auth/AuthProvider";
 
 export interface DeviceStatusBadgeProps {
@@ -17,6 +17,14 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
   const [pairingCode, setPairingCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
+  const companionWsUrl = getWsUrl("/ws/agent");
+  const isLocalBackend =
+    API_BASE_URL.includes("localhost") || API_BASE_URL.includes("127.0.0.1");
+  const companionCliCommand = isLocalBackend
+    ? "python -m aloa_agent.main"
+    : `python -m aloa_agent.main --server ${companionWsUrl}`;
 
   // Initialize or retrieve user-isolated browser session ID
   const getSessionId = useCallback(() => {
@@ -36,6 +44,9 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
   const checkStatus = useCallback(async () => {
     if (authLoading || !user) {
       setIsPaired(false);
+      setHostname("");
+      setPairingCode("");
+      setError(null);
       return;
     }
     const sid = getSessionId();
@@ -49,12 +60,23 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
           setHostname(data.hostname || "Windows PC");
         } else {
           setIsPaired(false);
+          setHostname("");
         }
       }
     } catch {
       // offline / unreachable
     }
   }, [authLoading, user, getSessionId]);
+
+  useEffect(() => {
+    if (!user && !authLoading) {
+      setIsOpen(false);
+      setIsPaired(false);
+      setHostname("");
+      setPairingCode("");
+      setError(null);
+    }
+  }, [user, authLoading]);
 
   useEffect(() => {
     checkStatus();
@@ -94,13 +116,28 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
     }
   };
 
-  const handleDisconnect = () => {
+  const handleDisconnect = async () => {
+    const sid = localStorage.getItem("aloa_session_id");
+    if (sid && user) {
+      try {
+        await authorizedFetch(`${API_BASE_URL}/api/device/unpair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sid }),
+        });
+      } catch {
+        // Ignore network errors while disconnecting locally.
+      }
+    }
     localStorage.removeItem("aloa_session_id");
+    localStorage.removeItem("aloa_session_owner");
     if (user) {
       localStorage.removeItem(`aloa_session_id_${user.id}`);
     }
     setIsPaired(false);
     setHostname("");
+    setPairingCode("");
+    setError(null);
     setIsOpen(false);
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("aloa-device-status-changed"));
@@ -195,12 +232,24 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
               <form onSubmit={handlePair} className="space-y-4">
                 <div className="p-3.5 rounded-xl bg-slate-800/50 border border-slate-700 text-xs text-slate-300 space-y-1.5">
                   <p className="font-semibold text-white flex items-center gap-1.5">
-                    How it works:
+                    Where to get the pairing code:
                   </p>
                   <ol className="list-decimal pl-4 space-y-1 text-slate-300">
-                    <li>Launch <strong>ALOA Companion Agent</strong> on your Windows laptop.</li>
-                    <li>Copy the 6-character pairing code shown on screen.</li>
-                    <li>Enter the code below to securely link this browser session.</li>
+                    <li>
+                      Open <strong>ALOA Windows Companion</strong> on your laptop (or run the Python
+                      agent below).
+                    </li>
+                    <li>
+                      Wait for the green dot (connected to{" "}
+                      <code className="text-sky-300">
+                        {isLocalBackend ? "localhost:8000" : "aloa-v3.onrender.com"}
+                      </code>
+                      ); a <strong>6-character code</strong> appears inside that window.
+                    </li>
+                    <li>
+                      Paste that code below within 5 minutes (click <strong>New Code</strong> in the
+                      app if expired).
+                    </li>
                   </ol>
                 </div>
 
@@ -213,29 +262,57 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
                     maxLength={6}
                     placeholder="e.g. A7B2X9"
                     value={pairingCode}
-                    onChange={(e) => setPairingCode(e.target.value.toUpperCase())}
+                    onChange={(e) =>
+                      setPairingCode(e.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase())
+                    }
                     className="w-full text-center tracking-widest text-lg font-mono py-2.5 px-4 rounded-xl bg-slate-900 border border-slate-700 text-white placeholder-slate-600 focus:outline-none focus:border-sky-500 transition-colors uppercase"
                   />
                 </div>
 
                 {error && (
-                  <div className="flex items-center gap-2 p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs">
-                    <AlertCircle size={14} className="shrink-0" />
-                    <span>{error}</span>
+                  <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs">
+                    <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                    <span>
+                      {error} Ensure the Companion window shows a green dot and click &ldquo;New
+                      Code&rdquo; if 5 minutes elapsed.
+                    </span>
                   </div>
                 )}
 
                 <button
                   type="submit"
-                  disabled={loading || pairingCode.length < 4}
+                  disabled={loading || pairingCode.trim().length < 6}
                   className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 disabled:pointer-events-none text-slate-950 font-semibold text-xs transition-all shadow-md shadow-sky-500/20"
                 >
                   {loading ? "Verifying..." : "Pair Laptop"}
                 </button>
 
-                <div className="text-center pt-2">
+                <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-2 text-left">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-400">
+                      Or launch Companion from project terminal:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(companionCliCommand);
+                        setCopiedCmd(true);
+                        setTimeout(() => setCopiedCmd(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300"
+                    >
+                      {copiedCmd ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedCmd ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                  <code className="block text-[11px] font-mono text-slate-200 break-all bg-black/40 rounded-lg px-2.5 py-1.5 border border-slate-800">
+                    {companionCliCommand}
+                  </code>
+                </div>
+
+                <div className="text-center pt-1 space-y-1">
                   <a
-                    href="https://github.com/thepeeyushyadav/THE-ALOA/releases"
+                    href="https://github.com/thepeeyushyadav/ALOA-V3/releases/latest/download/aloa-agent.exe"
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1.5 text-xs text-sky-400 hover:text-sky-300 hover:underline"
@@ -243,6 +320,9 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
                     <Download size={13} />
                     <span>Download ALOA Companion Agent (.exe)</span>
                   </a>
+                  <p className="text-[10px] text-slate-500">
+                    If Windows SmartScreen warns on first launch, choose More info → Run anyway.
+                  </p>
                 </div>
               </form>
             )}

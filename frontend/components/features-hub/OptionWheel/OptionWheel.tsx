@@ -70,7 +70,7 @@ interface WheelConfig {
 const DEFAULT_ITEMS = [
   "App Manager",
   "System Insights",
-  "Attendance",
+  "Under Maintenance",
   "YouTube Notes",
   "Exam Pilot",
   "Code Healer",

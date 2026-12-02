@@ -549,7 +549,7 @@ export default function PricingPageView() {
                     "Cloud Healer repo inspection & auto-patching",
                     "Auto-Deployer multi-cloud deployment automation",
                     "YouTube Note Generator with structured PDF exports",
-                    "Attendance Automator with Excel file locking",
+                    "Priority access to upcoming Module 03 release",
                     "ALOA Radar daily morning engineering briefings",
                     "Double-Lock safety guarantee on all irreversible actions",
                   ].map((feat) => (
@@ -803,10 +803,10 @@ export default function PricingPageView() {
                     team: "Unmetered",
                   },
                   {
-                    name: "Attendance Automator Excel Lock",
-                    free: "30-Day Trial",
-                    pro: "Unmetered",
-                    team: "Unmetered",
+                    name: "Module 03 (Under Maintenance)",
+                    free: "Unavailable",
+                    pro: "Unavailable",
+                    team: "Unavailable",
                   },
                   {
                     name: "ALOA Radar Daily Briefing",

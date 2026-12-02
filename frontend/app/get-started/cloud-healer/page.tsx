@@ -3,6 +3,8 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import OperationHistorySection, { type HistoryDisplayRow } from "@/components/features/OperationHistorySection";
+import { useAuth } from "@/components/auth/AuthProvider";
 
 import { API_BASE_URL } from "@/lib/api";
 
@@ -377,12 +379,14 @@ function FileTree({ files }: { files: FileNode[] }) {
 // MAIN PAGE
 // ══════════════════════════════════════════════════════════════════════════════
 export default function CloudHealerPage() {
+  const { user } = useAuth();
   // ── State ──
   const [connected, setConnected] = useState(false);
   const [repoUrl, setRepoUrl] = useState("");
   const [pat, setPat] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState("");
+  const [historyRefresh, setHistoryRefresh] = useState(0);
 
   const [sessionId, setSessionId] = useState("");
   const [repoName, setRepoName] = useState("");
@@ -393,6 +397,51 @@ export default function CloudHealerPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+
+  // Clear tokens, repo state, and chat history on user switch or logout
+  useEffect(() => {
+    setConnected(false);
+    setSessionId("");
+    setRepoUrl("");
+    setPat("");
+    setMessages([]);
+    setRepoName("");
+    setBranch("");
+    setFileTree([]);
+    setConnectError("");
+  }, [user?.id]);
+
+  const mapCloudHealerHistory = useCallback((raw: Record<string, unknown>): HistoryDisplayRow => {
+    const status = String(raw.status || "connected");
+    const tone: HistoryDisplayRow["badgeTone"] =
+      status === "pushed"
+        ? "emerald"
+        : status === "applied" || status === "diagnosed"
+          ? "sky"
+          : status === "failed"
+            ? "rose"
+            : "neutral";
+    const details = [];
+    if (raw.error_category) details.push({ label: "Category", value: String(raw.error_category) });
+    if (raw.diagnosis_summary) details.push({ label: "Diagnosis Summary", value: String(raw.diagnosis_summary) });
+    if (raw.fix_summary) details.push({ label: "Fix Summary", value: String(raw.fix_summary) });
+    if (raw.pr_reference) {
+      details.push({
+        label: "Repository / Branch Reference",
+        value: String(raw.pr_reference),
+        href: String(raw.pr_reference),
+      });
+    }
+    return {
+      id: String(raw.id || ""),
+      title: String(raw.repo_identifier || "GitHub Repository"),
+      subtitle: `${String(raw.platform || "github")} · branch ${String(raw.branch || "main")}`,
+      badge: status,
+      badgeTone: tone,
+      timestamp: String(raw.updated_at || raw.created_at || ""),
+      details,
+    };
+  }, []);
 
   // Track which diff messages have been acted on
   const [appliedDiffs, setAppliedDiffs] = useState<Set<number>>(new Set());
@@ -442,6 +491,7 @@ export default function CloudHealerPage() {
       setFileCount(data.file_count || 0);
       setCommitMsg(`fix: [ALOA V3] Auto-healed bug in ${data.repo_name}`);
       setConnected(true);
+      setHistoryRefresh((n) => n + 1);
       setMessages([
         makeMsg(
           "ai",
@@ -630,6 +680,7 @@ export default function CloudHealerPage() {
       const data = await res.json();
       setShowPushModal(false);
       setCanPush(false);
+      setHistoryRefresh((n) => n + 1);
       setMessages((prev) => [
         ...prev,
         makeMsg("ai", {
@@ -1165,6 +1216,17 @@ export default function CloudHealerPage() {
                 {t}
               </span>
             ))}
+          </div>
+
+          <div style={{ marginTop: 32 }}>
+            <OperationHistorySection
+              title="Repository Healing History"
+              subtitle="Sanitized repository diagnostics and commit summaries stored without GitHub PATs or secrets. Reconnecting requires fresh credentials."
+              endpoint="/api/cloud-healer/history"
+              emptyText="No Cloud Healer runs recorded yet. Connect a GitHub repository above to start healing."
+              refreshSignal={historyRefresh}
+              mapItem={mapCloudHealerHistory}
+            />
           </div>
         </div>
         <Footer />

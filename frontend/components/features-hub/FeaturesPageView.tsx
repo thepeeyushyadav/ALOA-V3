@@ -25,7 +25,7 @@ import {
   ChevronUp,
   AppWindow,
   Activity,
-  ClipboardCheck,
+  Wrench,
   Video,
   ScanText,
   Bug,
@@ -50,7 +50,7 @@ import { EASE } from "@/lib/motion";
 const ICON_MAP: Record<string, LucideIcon> = {
   AppWindow,
   Activity,
-  ClipboardCheck,
+  Wrench,
   Video,
   ScanText,
   Bug,
@@ -176,11 +176,12 @@ const FAQS: FAQItem[] = [
     answer: (
       <div className="space-y-2 text-sm text-[#475467] leading-relaxed font-normal">
         <p>
-          Yes, all 10 modules are completely decoupled. You can invoke a single
+          Yes, all 10 module slots are completely decoupled. You can invoke a single
           capability—such as diagnosing a crashing dev server with Code Healer,
-          generating study notes with YouTube Notes, or marking an attendance
-          sheet with Attendance Automator—without keeping any background
-          watchers or other modules active.
+          generating study notes with YouTube Notes, or tailoring resumes with
+          Resume Engine—without keeping any background watchers or other modules
+          active. (Module 03 is currently unavailable while undergoing
+          redevelopment.)
         </p>
       </div>
     ),
@@ -425,6 +426,7 @@ export default function FeaturesPageView() {
             <AnimatePresence mode="popLayout">
               {filteredFeatures.map((feature, idx) => {
                 const Icon = ICON_MAP[feature.icon] ?? AppWindow;
+                const isMaintenance = Boolean(feature.underMaintenance);
 
                 return (
                   <motion.div
@@ -433,55 +435,101 @@ export default function FeaturesPageView() {
                     initial={{ opacity: 0, y: 12 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.95 }}
-                    whileHover={{
-                      y: -4,
-                      transition: { duration: 0.18, ease: EASE },
-                    }}
+                    whileHover={
+                      isMaintenance
+                        ? undefined
+                        : {
+                            y: -4,
+                            transition: { duration: 0.18, ease: EASE },
+                          }
+                    }
                     transition={{
                       duration: 0.35,
                       ease: EASE,
                       delay: idx * 0.03,
                     }}
-                    onClick={() => handleSelectFeature(feature)}
-                    className="group relative bg-gradient-to-b from-[#FAF9FD]/80 via-white to-white border border-[#E9E6F2] rounded-[16px] p-6 text-center flex flex-col items-center justify-between cursor-pointer transition-all duration-300 hover:shadow-[0_12px_30px_-6px_rgba(77,75,118,0.15),0_4px_12px_-2px_rgba(144,114,163,0.10)] hover:border-[#B49ABD]/70 overflow-hidden"
+                    aria-disabled={isMaintenance ? "true" : undefined}
+                    onClick={() => {
+                      if (!isMaintenance) handleSelectFeature(feature);
+                    }}
+                    className={`group relative rounded-[16px] p-6 text-center flex flex-col items-center justify-between transition-all duration-300 overflow-hidden ${
+                      isMaintenance
+                        ? "bg-gradient-to-b from-[#FAF8F5] via-white to-white border border-amber-200/80 cursor-not-allowed opacity-90"
+                        : "bg-gradient-to-b from-[#FAF9FD]/80 via-white to-white border border-[#E9E6F2] cursor-pointer hover:shadow-[0_12px_30px_-6px_rgba(77,75,118,0.15),0_4px_12px_-2px_rgba(144,114,163,0.10)] hover:border-[#B49ABD]/70"
+                    }`}
                   >
                     {/* Ambient soft glow on hover matching hero theme */}
-                    <div className="absolute inset-0 bg-gradient-to-br from-[#9072A3]/0 via-transparent to-[#4D4B76]/0 group-hover:from-[#9072A3]/[0.04] group-hover:to-[#4D4B76]/[0.05] pointer-events-none transition-all duration-300" />
-
-                    {/* Top accent line matching hero silk wave gradient */}
-                    <div className="absolute top-0 left-0 right-0 h-[2.5px] bg-gradient-to-r from-transparent via-[#9072A3]/0 to-transparent group-hover:via-[#9072A3] transition-all duration-300" />
+                    {!isMaintenance && (
+                      <>
+                        <div className="absolute inset-0 bg-gradient-to-br from-[#9072A3]/0 via-transparent to-[#4D4B76]/0 group-hover:from-[#9072A3]/[0.04] group-hover:to-[#4D4B76]/[0.05] pointer-events-none transition-all duration-300" />
+                        <div className="absolute top-0 left-0 right-0 h-[2.5px] bg-gradient-to-r from-transparent via-[#9072A3]/0 to-transparent group-hover:via-[#9072A3] transition-all duration-300" />
+                      </>
+                    )}
 
                     {/* Top part: Themed Icon Container + Title + Description */}
                     <div className="flex flex-col items-center w-full relative z-10">
-                      {/* Icon container: Soft frosted lilac/slate tint, transforms into deep gradient on hover */}
-                      <div className="w-12 h-12 rounded-[13px] bg-gradient-to-br from-[#F4F3F8] via-[#EDEAF4] to-[#E5E0EF] border border-[#B49ABD]/35 flex items-center justify-center text-[#4D4B76] group-hover:bg-gradient-to-br group-hover:from-[#282E51] group-hover:via-[#4D4B76] group-hover:to-[#9072A3] group-hover:text-white group-hover:border-transparent group-hover:shadow-[0_4px_16px_rgba(77,75,118,0.25)] transition-all duration-300 mb-4">
+                      {/* Icon container */}
+                      <div
+                        className={`w-12 h-12 rounded-[13px] flex items-center justify-center transition-all duration-300 mb-4 ${
+                          isMaintenance
+                            ? "bg-amber-50 border border-amber-200 text-amber-600"
+                            : "bg-gradient-to-br from-[#F4F3F8] via-[#EDEAF4] to-[#E5E0EF] border border-[#B49ABD]/35 text-[#4D4B76] group-hover:bg-gradient-to-br group-hover:from-[#282E51] group-hover:via-[#4D4B76] group-hover:to-[#9072A3] group-hover:text-white group-hover:border-transparent group-hover:shadow-[0_4px_16px_rgba(77,75,118,0.25)]"
+                        }`}
+                      >
                         <Icon
                           size={21}
                           strokeWidth={1.8}
-                          className="transition-transform duration-300 group-hover:scale-110"
+                          className={
+                            isMaintenance
+                              ? ""
+                              : "transition-transform duration-300 group-hover:scale-110"
+                          }
                         />
                       </div>
 
                       {/* Title */}
-                      <h3 className="font-semibold text-[#101828] text-base group-hover:text-[#282E51] transition-colors">
+                      <h3
+                        className={`font-semibold text-[#101828] text-base transition-colors ${
+                          isMaintenance ? "" : "group-hover:text-[#282E51]"
+                        }`}
+                      >
                         {feature.fullName}
                       </h3>
 
-                      {/* Short 2-line summary */}
-                      <p className="text-xs sm:text-sm text-[#475467] group-hover:text-[#344054] leading-relaxed font-normal mt-2 line-clamp-2">
+                      {/* Short description */}
+                      <p
+                        className={`text-xs sm:text-sm text-[#475467] leading-relaxed font-normal mt-2 ${
+                          isMaintenance
+                            ? "line-clamp-3"
+                            : "group-hover:text-[#344054] line-clamp-2"
+                        }`}
+                      >
                         {feature.summary}
                       </p>
                     </div>
 
-                    {/* Bottom part: Clean centered Learn more link with theme styling */}
-                    <div className="mt-5 pt-3.5 border-t border-[#F0EDF6] group-hover:border-[#B49ABD]/30 w-full flex items-center justify-center transition-colors relative z-10">
-                      <div className="text-xs font-semibold text-[#4D4B76] group-hover:text-[#282E51] inline-flex items-center gap-1.5 group-hover:translate-x-0.5 transition-all">
-                        <span>Learn more</span>
-                        <ArrowRight
-                          size={13}
-                          className="text-[#9072A3] group-hover:text-[#282E51] transition-colors"
-                        />
-                      </div>
+                    {/* Bottom part: Learn more for active modules, Unavailable status pill when under maintenance */}
+                    <div
+                      className={`mt-5 pt-3.5 border-t w-full flex items-center justify-center transition-colors relative z-10 ${
+                        isMaintenance
+                          ? "border-amber-100"
+                          : "border-[#F0EDF6] group-hover:border-[#B49ABD]/30"
+                      }`}
+                    >
+                      {isMaintenance ? (
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-700">
+                          <Wrench size={11} />
+                          <span>Unavailable</span>
+                        </span>
+                      ) : (
+                        <div className="text-xs font-semibold text-[#4D4B76] group-hover:text-[#282E51] inline-flex items-center gap-1.5 group-hover:translate-x-0.5 transition-all">
+                          <span>Learn more</span>
+                          <ArrowRight
+                            size={13}
+                            className="text-[#9072A3] group-hover:text-[#282E51] transition-colors"
+                          />
+                        </div>
+                      )}
                     </div>
                   </motion.div>
                 );

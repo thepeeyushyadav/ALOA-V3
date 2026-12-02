@@ -79,6 +79,7 @@ EMPTY_PROFILE = {
     "summary": "",
     "skills": [],
     "experience": [],
+    "internships": [],
     "education": [],
     "projects": [],
     "certifications": [],
@@ -690,6 +691,11 @@ def extract_text_from_pdf(pdf_path):
     try:
         from PyPDF2 import PdfReader
         reader = PdfReader(pdf_path)
+        if getattr(reader, "is_encrypted", False):
+            try:
+                reader.decrypt("")
+            except Exception:
+                pass
         text_parts = []
         for page in reader.pages:
             page_text = page.extract_text()

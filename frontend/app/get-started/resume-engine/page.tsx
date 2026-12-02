@@ -40,13 +40,26 @@ import {
   Copy,
   FileText,
   SlidersHorizontal,
+  Radar,
+  RefreshCw,
 } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
-import { API_BASE_URL } from "@/lib/api";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { API_BASE_URL, authorizedFetch } from "@/lib/api";
 import { EASE } from "@/lib/motion";
 
 const API = API_BASE_URL;
+
+function formatApiError(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    if (err.message === "Failed to fetch" || /networkerror/i.test(err.message)) {
+      return `Cannot reach ALOA backend (${API}). Ensure the backend server is running and retry.`;
+    }
+    return err.message || fallback;
+  }
+  return fallback;
+}
 
 // ── Types matching features/feature_9/core.py EMPTY_PROFILE ─────────────────
 interface PersonalInfo {
@@ -118,6 +131,7 @@ interface ResumeProfile {
   summary: string;
   skills: SkillItem[];
   experience: ExperienceItem[];
+  internships: ExperienceItem[];
   education: EducationItem[];
   projects: ProjectItem[];
   certifications: CertificationItem[];
@@ -125,6 +139,17 @@ interface ResumeProfile {
   strengths: string[];
   courses: CourseItem[];
   volunteer: VolunteerItem[];
+}
+
+interface SavedResumeMeta {
+  id: string;
+  title: string;
+  slug: string;
+  full_name: string;
+  target_title: string;
+  template_name: TemplateKey;
+  updated_at?: string;
+  created_at?: string;
 }
 
 interface ATSAnalysis {
@@ -164,6 +189,7 @@ const EMPTY_PROFILE: ResumeProfile = {
   summary: "",
   skills: [],
   experience: [],
+  internships: [],
   education: [],
   projects: [],
   certifications: [],
@@ -220,6 +246,7 @@ const SAMPLE_PROFILE: ResumeProfile = {
       ],
     },
   ],
+  internships: [],
   education: [
     {
       degree: "B.Tech",
@@ -324,6 +351,19 @@ function normalizeProfile(raw: unknown): ResumeProfile {
     };
   });
 
+  const internRaw = Array.isArray(obj.internships) ? obj.internships : [];
+  const internships: ExperienceItem[] = internRaw.map((e) => {
+    const er = (e && typeof e === "object" ? e : {}) as Record<string, unknown>;
+    return {
+      title: String(er.title ?? ""),
+      company: String(er.company ?? ""),
+      location: String(er.location ?? ""),
+      start_date: String(er.start_date ?? ""),
+      end_date: String(er.end_date ?? ""),
+      bullets: Array.isArray(er.bullets) ? er.bullets.map(String) : [],
+    };
+  });
+
   const eduRaw = Array.isArray(obj.education) ? obj.education : [];
   const education: EducationItem[] = eduRaw.map((e) => {
     const er = (e && typeof e === "object" ? e : {}) as Record<string, unknown>;
@@ -383,6 +423,7 @@ function normalizeProfile(raw: unknown): ResumeProfile {
     summary: String(obj.summary ?? ""),
     skills,
     experience,
+    internships,
     education,
     projects,
     certifications,
@@ -471,6 +512,7 @@ function ATSScoreGauge({ score }: { score: number }) {
 // MAIN PAGE
 // ═════════════════════════════════════════════════════════════════════════════
 export default function ResumeEnginePage() {
+  const { user } = useAuth();
   // Mouse spotlight matching ALOA V3 flagship pages
   const mouseX = useMotionValue(0.5);
   const mouseY = useMotionValue(0.25);
@@ -495,7 +537,9 @@ export default function ResumeEnginePage() {
 
   // Core Workspace State
   const [profile, setProfile] = useState<ResumeProfile | null>(null);
+  const [activeResumeId, setActiveResumeId] = useState("");
   const [activeFilename, setActiveFilename] = useState("");
+  const [resumeTitle, setResumeTitle] = useState("");
   const [studioTab, setStudioTab] = useState<StudioTab>("editor");
   const [section, setSection] = useState<SectionKey>("personal");
   const [template, setTemplate] = useState<TemplateKey>("ats_classic");
@@ -508,7 +552,12 @@ export default function ResumeEnginePage() {
   const [pdfLoading, setPdfLoading] = useState(false);
   const [showPdfGuide, setShowPdfGuide] = useState(false);
   const [savedProfiles, setSavedProfiles] = useState<string[]>([]);
+  const [savedRecords, setSavedRecords] = useState<SavedResumeMeta[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(false);
+  const [profilesError, setProfilesError] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [radarSyncBusyId, setRadarSyncBusyId] = useState<string | null>(null);
   const [hubError, setHubError] = useState("");
   const pdfInputRef = useRef<HTMLInputElement>(null);
 
@@ -546,22 +595,43 @@ export default function ResumeEnginePage() {
   // ── Load list of saved profiles ─────────────────────────────────────────
   const fetchSavedProfiles = useCallback(async () => {
     setProfilesLoading(true);
+    setProfilesError("");
     try {
-      const res = await fetch(`${API}/api/resume/profiles`);
-      if (res.ok) {
-        const data = await res.json();
-        const filtered = (data.profiles || []).filter(
-          (f: string) => f !== "passwd.json"
-        );
-        setSavedProfiles(filtered);
-      }
-    } catch {}
+      const res = await authorizedFetch(`${API}/api/resume/profiles`);
+      if (!res.ok) throw new Error("Failed to load saved resumes.");
+      const data = await res.json();
+      const filtered = (data.profiles || []).filter(
+        (f: string) => f !== "passwd.json"
+      );
+      setSavedProfiles(filtered);
+      const recs = ((data.items || []) as SavedResumeMeta[]).filter(
+        (r) => r.slug !== "passwd.json"
+      );
+      setSavedRecords(recs);
+    } catch {
+      setProfilesError("Unable to load saved resumes right now.");
+    }
     setProfilesLoading(false);
   }, []);
 
+  // Reset all user-specific Resume state when authenticated account changes
   useEffect(() => {
-    fetchSavedProfiles();
-  }, [fetchSavedProfiles]);
+    setProfile(null);
+    setActiveResumeId("");
+    setActiveFilename("");
+    setResumeTitle("");
+    setPreviewHtml("");
+    setSavedProfiles([]);
+    setSavedRecords([]);
+    setAtsResult(null);
+    setHubError("");
+    setConfirmDeleteId(null);
+    if (user?.id) {
+      void fetchSavedProfiles();
+    } else {
+      setProfilesLoading(false);
+    }
+  }, [user?.id, fetchSavedProfiles]);
 
   // ── Debounced Live HTML Render whenever profile or template changes ─────
   useEffect(() => {
@@ -571,7 +641,7 @@ export default function ResumeEnginePage() {
 
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`${API}/api/resume/render`, {
+        const res = await authorizedFetch(`${API}/api/resume/render`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ profile, template_name: template }),
@@ -609,7 +679,7 @@ export default function ResumeEnginePage() {
     setBrainLoading(true);
     setHubError("");
     try {
-      const res = await fetch(`${API}/api/resume/brain-dump`, {
+      const res = await authorizedFetch(`${API}/api/resume/brain-dump`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ raw_text: brainText.trim() }),
@@ -621,7 +691,7 @@ export default function ResumeEnginePage() {
       setStudioTab("editor");
       showToast("Profile structured from Brain Dump!");
     } catch (err) {
-      setHubError(err instanceof Error ? err.message : "Brain dump failed.");
+      setHubError(formatApiError(err, "Brain dump failed."));
     }
     setBrainLoading(false);
   };
@@ -635,7 +705,7 @@ export default function ResumeEnginePage() {
       if (file.size > 10 * 1024 * 1024) throw new Error("PDF exceeds 10 MB limit.");
       const buf = await file.arrayBuffer();
       const b64 = arrayBufferToBase64(buf);
-      const res = await fetch(`${API}/api/resume/import-pdf`, {
+      const res = await authorizedFetch(`${API}/api/resume/import-pdf`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename: file.name, content_b64: b64 }),
@@ -647,36 +717,104 @@ export default function ResumeEnginePage() {
       setStudioTab("editor");
       showToast(`Imported ${data.chars_extracted} chars from ${file.name}`);
     } catch (err) {
-      setHubError(err instanceof Error ? err.message : "PDF import failed.");
+      setHubError(formatApiError(err, "PDF import failed."));
     }
     setPdfLoading(false);
   };
 
-  const handleLoadSaved = async (filename: string) => {
+  const handleLoadSaved = async (identifier: string) => {
     setHubError("");
     try {
-      const res = await fetch(`${API}/api/resume/profile/${encodeURIComponent(filename)}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to load profile.");
+      const res = await authorizedFetch(`${API}/api/resume/record/${encodeURIComponent(identifier)}`);
+      if (res.ok) {
+        const rec = await res.json();
+        setProfile(normalizeProfile(rec.content || {}));
+        setActiveResumeId(rec.id || "");
+        setActiveFilename(rec.slug || identifier);
+        setResumeTitle(rec.title || "");
+        if (
+          rec.template_name === "ats_classic" ||
+          rec.template_name === "modern_professional" ||
+          rec.template_name === "creative_twocolumn"
+        ) {
+          setTemplate(rec.template_name);
+        }
+        setStudioTab("editor");
+        showToast(`Loaded ${rec.title || rec.slug || identifier}`);
+        return;
+      }
+      const fallbackRes = await authorizedFetch(`${API}/api/resume/profile/${encodeURIComponent(identifier)}`);
+      const data = await fallbackRes.json();
+      if (!fallbackRes.ok) throw new Error(data.detail || "Failed to load profile.");
       setProfile(normalizeProfile(data));
-      setActiveFilename(filename);
+      setActiveResumeId("");
+      setActiveFilename(identifier);
       setStudioTab("editor");
-      showToast(`Loaded ${filename}`);
+      showToast(`Loaded ${identifier}`);
     } catch (err) {
-      setHubError(err instanceof Error ? err.message : "Load failed.");
+      setHubError(formatApiError(err, "Load failed."));
+    }
+  };
+
+  const handleDeleteSaved = async (identifier: string) => {
+    setDeletingId(identifier);
+    setHubError("");
+    try {
+      const res = await authorizedFetch(`${API}/api/resume/profile/${encodeURIComponent(identifier)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Failed to delete resume.");
+      setSavedRecords((prev) => prev.filter((r) => r.id !== identifier && r.slug !== identifier));
+      setSavedProfiles((prev) => prev.filter((s) => s !== identifier));
+      if (activeResumeId === identifier || activeFilename === identifier) {
+        setProfile(null);
+        setActiveResumeId("");
+        setActiveFilename("");
+        setResumeTitle("");
+      }
+      setConfirmDeleteId(null);
+      showToast("Resume deleted from your library.");
+    } catch (err) {
+      setHubError(formatApiError(err, "Delete failed."));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleSelectForRadar = async (resumeId: string, label?: string) => {
+    if (!resumeId) return;
+    setRadarSyncBusyId(resumeId);
+    setHubError("");
+    try {
+      const res = await authorizedFetch(`${API}/api/radar/select-resume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resume_id: resumeId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not link resume to ALOA Radar.");
+      showToast(`Linked "${label || "Resume"}" to ALOA Radar!`);
+    } catch (err) {
+      setHubError(formatApiError(err, "Radar sync failed."));
+    } finally {
+      setRadarSyncBusyId(null);
     }
   };
 
   const handleStartBlank = () => {
     setProfile(structuredClone(EMPTY_PROFILE));
+    setActiveResumeId("");
     setActiveFilename("");
+    setResumeTitle("");
     setStudioTab("editor");
     setSection("personal");
   };
 
   const handleLoadDemo = () => {
     setProfile(structuredClone(SAMPLE_PROFILE));
+    setActiveResumeId("");
     setActiveFilename("");
+    setResumeTitle("Aarav Mehta — Senior Full-Stack & Cloud Systems Engineer");
     setStudioTab("editor");
     showToast("Sample Senior Engineer profile loaded!");
   };
@@ -686,21 +824,27 @@ export default function ResumeEnginePage() {
     if (!profile) return;
     setSaving(true);
     try {
-      const res = await fetch(`${API}/api/resume/save`, {
+      const res = await authorizedFetch(`${API}/api/resume/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           profile,
           filename: activeFilename || null,
+          resume_id: activeResumeId || null,
+          title: resumeTitle.trim() || null,
+          template_name: template,
+          preferences: { template_name: template },
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Save failed.");
+      if (data.id) setActiveResumeId(data.id);
       if (data.filename) setActiveFilename(data.filename);
+      if (data.title) setResumeTitle(data.title);
       await fetchSavedProfiles();
-      showToast(`Saved ${data.filename || "profile"}!`);
+      showToast(`Saved ${data.title || data.filename || "resume"}!`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Save failed.");
+      showToast(formatApiError(err, "Save failed."));
     }
     setSaving(false);
   };
@@ -724,7 +868,7 @@ export default function ResumeEnginePage() {
     if (!profile) return;
     setExportingPdf(true);
     try {
-      const res = await fetch(`${API}/api/resume/export-pdf`, {
+      const res = await authorizedFetch(`${API}/api/resume/export-pdf`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ profile, template_name: template }),
@@ -770,7 +914,7 @@ export default function ResumeEnginePage() {
     setGenSummaryLoading(true);
     setSummarySuggestion("");
     try {
-      const res = await fetch(`${API}/api/resume/summary`, {
+      const res = await authorizedFetch(`${API}/api/resume/summary`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ profile, target_role: targetRole.trim() }),
@@ -795,7 +939,7 @@ export default function ResumeEnginePage() {
     setStarBusyKey(key);
     try {
       const roleCtx = `${profile.experience[expIdx].title} at ${profile.experience[expIdx].company}`;
-      const res = await fetch(`${API}/api/resume/star-bullet`, {
+      const res = await authorizedFetch(`${API}/api/resume/star-bullet`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bullet: orig, job_context: roleCtx }),
@@ -822,7 +966,7 @@ export default function ResumeEnginePage() {
     setStarBusyKey(key);
     try {
       const ctx = `Project: ${profile.projects[pIdx].name}`;
-      const res = await fetch(`${API}/api/resume/star-bullet`, {
+      const res = await authorizedFetch(`${API}/api/resume/star-bullet`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bullet: orig, job_context: ctx }),
@@ -847,7 +991,7 @@ export default function ResumeEnginePage() {
     setAtsLoading(true);
     setAtsResult(null);
     try {
-      const res = await fetch(`${API}/api/resume/ats-analyze`, {
+      const res = await authorizedFetch(`${API}/api/resume/ats-analyze`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ profile, job_description: jdText.trim() }),
@@ -863,7 +1007,7 @@ export default function ResumeEnginePage() {
         weak_bullets: [],
         strengths: [],
         recommendations: [],
-        error: err instanceof Error ? err.message : "ATS analysis failed.",
+        error: formatApiError(err, "ATS analysis failed."),
       });
     }
     setAtsLoading(false);
@@ -893,7 +1037,7 @@ export default function ResumeEnginePage() {
     ? [
         { key: "personal" as SectionKey, label: "Personal", ok: Boolean(profile.personal.full_name.trim()), detail: profile.personal.full_name || "Required", icon: <User size={14} /> },
         { key: "summary" as SectionKey, label: "Summary", ok: Boolean(profile.summary.trim()), detail: profile.summary ? `${profile.summary.trim().split(/\s+/).length}w` : "Empty", icon: <FileText size={14} /> },
-        { key: "experience" as SectionKey, label: "Experience", ok: profile.experience.length > 0, detail: `${profile.experience.length}`, icon: <Briefcase size={14} /> },
+        { key: "experience" as SectionKey, label: "Experience", ok: profile.experience.length + profile.internships.length > 0, detail: `${profile.experience.length + profile.internships.length}`, icon: <Briefcase size={14} /> },
         { key: "projects" as SectionKey, label: "Projects", ok: profile.projects.length > 0, detail: `${profile.projects.length}`, icon: <FolderGit2 size={14} /> },
         { key: "education" as SectionKey, label: "Education", ok: profile.education.length > 0, detail: `${profile.education.length}`, icon: <GraduationCap size={14} /> },
         { key: "skills" as SectionKey, label: "Skills", ok: profile.skills.length > 0, detail: `${profile.skills.length}`, icon: <Cpu size={14} /> },
@@ -1067,7 +1211,11 @@ export default function ResumeEnginePage() {
                   type="file"
                   accept="application/pdf,.pdf"
                   className="hidden"
-                  onChange={(e) => handlePdfUpload(e.target.files)}
+                  onChange={(e) => {
+                    const files = e.target.files;
+                    void handlePdfUpload(files);
+                    e.target.value = "";
+                  }}
                 />
                 <button
                   type="button"
@@ -1089,36 +1237,132 @@ export default function ResumeEnginePage() {
                 </button>
               </div>
 
-              {/* Option 3: Saved Profiles */}
+              {/* Option 3: Saved Resumes Library */}
               <div className="rounded-2xl border border-white/[0.08] bg-[#0B0B0E]/90 p-5 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <div className="w-9 h-9 rounded-xl border border-emerald-400/30 bg-emerald-400/10 text-emerald-400 flex items-center justify-center">
                       <FolderOpen size={17} />
                     </div>
                     <div>
-                      <h2 className="text-sm font-semibold text-white">3. Load Saved Profile</h2>
-                      <p className="text-[11px] text-neutral-400">Saved JSON profiles in workspace</p>
+                      <h2 className="text-sm font-semibold text-white">3. Saved Resumes Library</h2>
+                      <p className="text-[11px] text-neutral-400">Stored privately in your Supabase library across devices</p>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => void fetchSavedProfiles()}
+                    disabled={profilesLoading}
+                    className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-white transition-colors"
+                  >
+                    <RefreshCw size={11} className={profilesLoading ? "animate-spin" : ""} />
+                    <span>Refresh</span>
+                  </button>
                 </div>
 
+                {profilesError && (
+                  <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
+                    {profilesError}
+                  </div>
+                )}
+
                 {profilesLoading ? (
-                  <div className="text-xs text-neutral-500 py-2">Checking saved profiles…</div>
-                ) : savedProfiles.length === 0 ? (
-                  <div className="text-xs text-neutral-500 py-1">No saved profiles yet.</div>
+                  <div className="text-xs text-neutral-500 py-2">Checking saved resumes…</div>
+                ) : savedRecords.length === 0 && savedProfiles.length === 0 ? (
+                  <div className="text-xs text-neutral-500 py-2">
+                    No saved resumes yet. Create or import a resume above and save it to your account.
+                  </div>
                 ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {savedProfiles.map((fname) => (
-                      <button
-                        key={fname}
-                        type="button"
-                        onClick={() => handleLoadSaved(fname)}
-                        className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] hover:border-emerald-400/40 hover:bg-emerald-400/10 px-3 py-1.5 text-xs font-mono text-neutral-200 transition-colors"
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1 aloa-inner-scroll" data-lenis-prevent>
+                    {(savedRecords.length > 0
+                      ? savedRecords
+                      : savedProfiles.map(
+                          (slug): SavedResumeMeta => ({
+                            id: slug,
+                            title: slug,
+                            slug,
+                            full_name: "",
+                            target_title: "",
+                            template_name: "ats_classic",
+                            updated_at: "",
+                          })
+                        )
+                    ).map((rec) => (
+                      <div
+                        key={rec.id || rec.slug}
+                        className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.025] px-3 py-2.5"
                       >
-                        <FileText size={12} className="text-emerald-400" />
-                        <span>{fname}</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleLoadSaved(rec.id || rec.slug)}
+                          className="min-w-0 flex-1 text-left group"
+                        >
+                          <div className="flex items-center gap-2">
+                            <FileText size={13} className="text-emerald-400 shrink-0" />
+                            <span className="text-xs font-medium text-white group-hover:text-sky-300 truncate transition-colors">
+                              {rec.title || rec.slug}
+                            </span>
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.05] text-neutral-400 shrink-0">
+                              {rec.template_name || "ats_classic"}
+                            </span>
+                          </div>
+                          {rec.updated_at && (
+                            <div className="text-[10px] text-neutral-500 mt-0.5 pl-5">
+                              Updated {new Date(rec.updated_at).toLocaleDateString()}
+                            </div>
+                          )}
+                        </button>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleLoadSaved(rec.id || rec.slug)}
+                            className="rounded-lg border border-white/10 hover:border-sky-400/40 bg-white/[0.04] px-2.5 py-1 text-[11px] text-neutral-200 hover:text-white"
+                          >
+                            Edit
+                          </button>
+                          {rec.id && rec.id !== rec.slug && (
+                            <button
+                              type="button"
+                              disabled={radarSyncBusyId === rec.id}
+                              onClick={() => void handleSelectForRadar(rec.id, rec.title)}
+                              title="Use this resume for ALOA Radar personalization"
+                              className="inline-flex items-center gap-1 rounded-lg border border-sky-400/25 bg-sky-400/10 hover:bg-sky-400/20 px-2.5 py-1 text-[11px] text-sky-300"
+                            >
+                              {radarSyncBusyId === rec.id ? <Loader2 size={11} className="animate-spin" /> : <Radar size={11} />}
+                              <span>Radar</span>
+                            </button>
+                          )}
+                          {confirmDeleteId === (rec.id || rec.slug) ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={deletingId === (rec.id || rec.slug)}
+                                onClick={() => void handleDeleteSaved(rec.id || rec.slug)}
+                                className="rounded-lg border border-rose-500/35 bg-rose-500/15 px-2 py-1 text-[11px] text-rose-300"
+                              >
+                                {deletingId === (rec.id || rec.slug) ? "Deleting…" : "Confirm"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-[11px] text-neutral-500 hover:text-neutral-300 px-1"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(rec.id || rec.slug)}
+                              title="Delete saved resume"
+                              className="rounded-lg border border-white/10 hover:border-rose-500/30 p-1.5 text-neutral-400 hover:text-rose-300 transition-colors"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -1222,6 +1466,25 @@ export default function ResumeEnginePage() {
                 {saveBanner}
               </span>
             )}
+            <input
+              type="text"
+              value={resumeTitle}
+              onChange={(e) => setResumeTitle(e.target.value)}
+              placeholder="Resume title..."
+              className="w-36 sm:w-44 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:border-sky-400/50 focus:outline-none"
+            />
+            {activeResumeId && (
+              <button
+                type="button"
+                onClick={() => void handleSelectForRadar(activeResumeId, resumeTitle)}
+                disabled={radarSyncBusyId === activeResumeId}
+                title="Select this resume for ALOA Radar personalization"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/25 bg-sky-400/10 hover:bg-sky-400/20 px-3 py-1.5 text-xs font-medium text-sky-300 transition-colors"
+              >
+                {radarSyncBusyId === activeResumeId ? <Loader2 size={13} className="animate-spin" /> : <Radar size={13} />}
+                <span>Use in Radar</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSaveProfile}
@@ -1229,7 +1492,7 @@ export default function ResumeEnginePage() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] px-3 py-1.5 text-xs font-medium text-white transition-colors"
             >
               {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
-              <span>Save JSON</span>
+              <span>Save Resume</span>
             </button>
             <button
               type="button"
@@ -1564,6 +1827,140 @@ export default function ResumeEnginePage() {
                       </div>
                     </div>
                   ))}
+
+                  {/* Internships Subsection */}
+                  <div className="pt-4 border-t border-white/[0.06] space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-300">Internships</h4>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setProfile({
+                            ...profile,
+                            internships: [
+                              ...profile.internships,
+                              { title: "", company: "", location: "", start_date: "", end_date: "", bullets: [""] },
+                            ],
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] px-2.5 py-1 text-xs font-medium text-white"
+                      >
+                        <Plus size={12} /> Add Internship
+                      </button>
+                    </div>
+                    {profile.internships.map((intern, idx) => (
+                      <div key={idx} className="rounded-xl border border-white/10 bg-[#070709] p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-mono text-emerald-400">Internship #{idx + 1}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProfile({
+                                ...profile,
+                                internships: profile.internships.filter((_, i) => i !== idx),
+                              })
+                            }
+                            className="text-rose-400 hover:text-rose-300 text-xs inline-flex items-center gap-1"
+                          >
+                            <Trash2 size={12} /> Remove
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <Field
+                            label="Role Title"
+                            value={intern.title}
+                            onChange={(v) => {
+                              const next = structuredClone(profile.internships);
+                              next[idx].title = v;
+                              setProfile({ ...profile, internships: next });
+                            }}
+                          />
+                          <Field
+                            label="Company / Lab"
+                            value={intern.company}
+                            onChange={(v) => {
+                              const next = structuredClone(profile.internships);
+                              next[idx].company = v;
+                              setProfile({ ...profile, internships: next });
+                            }}
+                          />
+                          <Field
+                            label="Location"
+                            value={intern.location}
+                            onChange={(v) => {
+                              const next = structuredClone(profile.internships);
+                              next[idx].location = v;
+                              setProfile({ ...profile, internships: next });
+                            }}
+                          />
+                          <div className="grid grid-cols-2 gap-2">
+                            <Field
+                              label="Start"
+                              value={intern.start_date}
+                              onChange={(v) => {
+                                const next = structuredClone(profile.internships);
+                                next[idx].start_date = v;
+                                setProfile({ ...profile, internships: next });
+                              }}
+                            />
+                            <Field
+                              label="End"
+                              value={intern.end_date}
+                              onChange={(v) => {
+                                const next = structuredClone(profile.internships);
+                                next[idx].end_date = v;
+                                setProfile({ ...profile, internships: next });
+                              }}
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-neutral-500">
+                              Highlights
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = structuredClone(profile.internships);
+                                next[idx].bullets.push("");
+                                setProfile({ ...profile, internships: next });
+                              }}
+                              className="text-[11px] text-sky-400 hover:underline"
+                            >
+                              + Add Bullet
+                            </button>
+                          </div>
+                          {intern.bullets.map((b, bIdx) => (
+                            <div key={bIdx} className="flex gap-2 items-center">
+                              <input
+                                type="text"
+                                value={b}
+                                onChange={(e) => {
+                                  const next = structuredClone(profile.internships);
+                                  next[idx].bullets[bIdx] = e.target.value;
+                                  setProfile({ ...profile, internships: next });
+                                }}
+                                placeholder="Implemented data pipeline..."
+                                className="flex-1 rounded-lg border border-white/10 bg-black/70 px-3 py-1.5 text-xs text-white focus:border-sky-400/50 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = structuredClone(profile.internships);
+                                  next[idx].bullets.splice(bIdx, 1);
+                                  setProfile({ ...profile, internships: next });
+                                }}
+                                className="text-neutral-500 hover:text-rose-400 p-1"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

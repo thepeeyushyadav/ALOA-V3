@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import { useAuth } from "@/components/auth/AuthProvider";
 
 import { API_BASE_URL } from "@/lib/api";
 
@@ -75,6 +76,7 @@ const IMPACT_LABEL: Record<ImpactLevel, string> = {
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 export default function SystemDoctorPage() {
+  const { user } = useAuth();
   const [ui, setUi] = useState<UIState>("idle");
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [killing, setKilling] = useState<KillingState>({});
@@ -83,6 +85,14 @@ export default function SystemDoctorPage() {
   >([]);
   const [errorMsg, setErrorMsg] = useState("");
   const [agentOffline, setAgentOffline] = useState(false);
+
+  useEffect(() => {
+    setUi("idle");
+    setScan(null);
+    setKilling({});
+    setCleanSteps([]);
+    setErrorMsg("");
+  }, [user?.id]);
 
   const getSessionId = () =>
     typeof window !== "undefined" ? localStorage.getItem("aloa_session_id") : null;

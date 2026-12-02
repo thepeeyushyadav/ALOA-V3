@@ -205,17 +205,31 @@ def test_cross_user_data_isolation():
         active_user["current"] = user_b
         assert client.get("/api/radar/watchlist").json()["watchlist"]["user_name"] != "AliceSecret"
 
-        # 3. YouTube Notes download & history isolation
-        notes_dir_a = os.path.join(NOTES_DIR, safe_user_namespace(uid_a))
-        os.makedirs(notes_dir_a, exist_ok=True)
-        with open(os.path.join(notes_dir_a, "alice_secret_note.pdf"), "wb") as f:
-            f.write(b"%PDF-1.4\nalice-only")
-
+        # 3. YouTube Notes download & history isolation (via Supabase DB & Private Storage layer)
+        from backend.supabase_db import get_supabase_db
         active_user["current"] = user_a
+        ns_a = safe_user_namespace(uid_a)
+        storage_a = get_supabase_db().upload_private_pdf(
+            user_a, f"{ns_a}/youtube-notes/alice.pdf", b"%PDF-1.4\nalice-only"
+        )
+        note_a = get_supabase_db().create_youtube_note(
+            user_a,
+            video_id="dQw4w9WgXcQ",
+            video_url="https://youtu.be/dQw4w9WgXcQ",
+            title="Alice Private Note",
+            notes_markdown="# Alice Private Note",
+            preferences={"source": "transcript"},
+            word_count=3,
+            pdf_filename="alice_secret_note.pdf",
+            storage_path=storage_a,
+        )
+        assert client.get(f"/api/youtube-notes/download/{note_a['id']}").status_code == 200
         assert client.get("/api/youtube-notes/download/alice_secret_note.pdf").status_code == 200
 
         active_user["current"] = user_b
+        assert client.get(f"/api/youtube-notes/download/{note_a['id']}").status_code == 404
         assert client.get("/api/youtube-notes/download/alice_secret_note.pdf").status_code == 404
+        assert client.delete(f"/api/youtube-notes/{note_a['id']}").status_code == 404
 
         # 4. Auto-Deployer workspace ownership isolation
         alice_ws = "a" * 32

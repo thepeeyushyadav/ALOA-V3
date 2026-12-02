@@ -4,6 +4,8 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import DeviceStatusBadge from "@/components/DeviceStatusBadge";
+import OperationHistorySection, { type HistoryDisplayRow } from "@/components/features/OperationHistorySection";
+import { useAuth } from "@/components/auth/AuthProvider";
 
 import { API_BASE_URL } from "@/lib/api";
 
@@ -231,17 +233,55 @@ interface DirListing {
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 export default function CodeHealerPage() {
+  const { user } = useAuth();
   const [loaded, setLoaded] = useState(false);
   const [folderPath, setFolderPath] = useState("");
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
   const [runCmd, setRunCmd] = useState("");
   const [editingCmd, setEditingCmd] = useState(false);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputVal, setInputVal] = useState("");
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState("");
+
+  useEffect(() => {
+    setLoaded(false);
+    setScanResult(null);
+    setMessages([]);
+    setFolderPath("");
+    setRunCmd("");
+    setPageError("");
+  }, [user?.id]);
+
+  const mapCodeHealerHistory = useCallback((raw: Record<string, unknown>): HistoryDisplayRow => {
+    const status = String(raw.status || "scanned");
+    const tone: HistoryDisplayRow["badgeTone"] =
+      status === "applied"
+        ? "emerald"
+        : status === "diagnosed"
+          ? "sky"
+          : status === "failed"
+            ? "rose"
+            : status === "no_fix"
+              ? "amber"
+              : "neutral";
+    const details = [];
+    if (raw.error_summary) details.push({ label: "Sanitized Error Summary", value: String(raw.error_summary) });
+    if (raw.diagnosis_summary) details.push({ label: "Diagnosis Summary", value: String(raw.diagnosis_summary) });
+    if (raw.fix_summary) details.push({ label: "Fix Summary", value: String(raw.fix_summary) });
+    return {
+      id: String(raw.id || ""),
+      title: String(raw.project_name || "Project Session"),
+      subtitle: `${String(raw.project_type || "unknown")} · Historical record (non-resumable)`,
+      badge: status,
+      badgeTone: tone,
+      timestamp: String(raw.updated_at || raw.created_at || ""),
+      details,
+    };
+  }, []);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState("");
@@ -515,6 +555,7 @@ export default function CodeHealerPage() {
       if (!res.ok) throw new Error((await res.json()).detail);
       const data = await res.json();
       setAppliedMsgIds(prev => { const s = new Set(prev); s.add(msgId); return s; });
+      setHistoryRefresh(n => n + 1);
       addMsg(makeMsg("ai",
         { kind: "success", title: "Fix applied", detail: data.message },
         { kind: "action_row", actions: [{ label: "▶ Re-run to verify", id: "rerun", variant: "sky" }] }
@@ -749,6 +790,17 @@ export default function CodeHealerPage() {
               style={{ width: "100%", padding: 15, borderRadius: 10, border: "none", cursor: folderPath.trim() && !scanning ? "pointer" : "not-allowed", background: folderPath.trim() && !scanning ? "#38bdf8" : "rgba(56,189,248,0.3)", color: "#000", fontSize: "0.9rem", fontWeight: 800, letterSpacing: "-0.3px" }}>
               {scanning ? "⏳ Scanning project…" : "Heal my code →"}
             </button>
+          </div>
+
+          <div style={{ width: "100%", maxWidth: 680, marginTop: 32 }}>
+            <OperationHistorySection
+              title="Saved Fix & Session History"
+              subtitle="Lightweight historical summaries saved in Supabase (sanitized; active live sessions run separately in runtime memory)."
+              endpoint="/api/code-healer/history"
+              emptyText="No Code Healer session history yet. Scan and diagnose a project above to log sanitized fix summaries."
+              refreshSignal={historyRefresh}
+              mapItem={mapCodeHealerHistory}
+            />
           </div>
         </div>
 

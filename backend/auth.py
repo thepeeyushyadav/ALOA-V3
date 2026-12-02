@@ -16,7 +16,7 @@ import time
 import threading
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
@@ -46,6 +46,7 @@ class AuthenticatedUser:
     role: str = "authenticated"
     first_name: str = ""
     last_name: str = ""
+    access_token: str = field(default="", repr=False)
 
 
 def get_supabase_url() -> str:
@@ -253,6 +254,7 @@ def verify_supabase_token(token: str) -> AuthenticatedUser:
         role=str(claims.get("role") or "authenticated"),
         first_name=str(meta.get("first_name") or meta.get("given_name") or ""),
         last_name=str(meta.get("last_name") or meta.get("family_name") or ""),
+        access_token=clean_token,
     )
 
 

@@ -14,7 +14,6 @@ load_dotenv()
 
 from features import feature_1
 from features.feature_2 import runner as feature_2_runner
-from features.feature_3 import runner as feature_3_runner
 from features.feature_4 import runner as feature_4_runner
 from features.feature_5 import runner as feature_5_runner
 from features.feature_6 import runner as feature_6_runner
@@ -36,7 +35,7 @@ def main():
 
         print("  [1] App Manager (Open / Install / Uninstall)")
         print("  [2] System Insights (Health Check / Junk Clean)")
-        print("  [3] Attendance Automator 🎓 (Excel)")
+        print("  [3] Under Maintenance (Unavailable)")
         print("  [4] YouTube Note Generator 📝 (Video -> PDF)")
         print("  [5] Exam Pilot 🤖 (Quiz Automation)")
         print("  [6] Code Healer 🛠️ (Auto Debug & Fix)")
@@ -57,7 +56,8 @@ def main():
         elif choice == "2":
             feature_2_runner.run()
         elif choice == "3":
-            feature_3_runner.run()
+            print("\n  [Under Maintenance] Module 03 is currently unavailable.")
+            print("  This module is undergoing redevelopment. A new automation experience is coming soon.")
         elif choice == "4":
             feature_4_runner.run()
         elif choice == "5":

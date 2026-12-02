@@ -13,6 +13,7 @@ import { usePathname, useRouter } from "next/navigation";
 import type { AuthChangeEvent, Session, User } from "@supabase/supabase-js";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { API_BASE_URL, getAccessToken } from "@/lib/api";
+import { clearAuthDraft } from "@/lib/auth-demo";
 
 export interface UserProfile {
   id: string;
@@ -50,6 +51,8 @@ function syncDeviceSessionOwnership(activeUserId: string | null) {
     if (!activeUserId) {
       window.localStorage.removeItem(DEVICE_SESSION_KEY);
       window.localStorage.removeItem(DEVICE_OWNER_KEY);
+      clearAuthDraft();
+      window.dispatchEvent(new Event("aloa-device-status-changed"));
       return;
     }
 
@@ -64,6 +67,8 @@ function syncDeviceSessionOwnership(activeUserId: string | null) {
       } else {
         window.localStorage.removeItem(DEVICE_SESSION_KEY);
       }
+      clearAuthDraft();
+      window.dispatchEvent(new Event("aloa-device-status-changed"));
     } else if (!prevOwner) {
       const existingForUser = window.localStorage.getItem(`${DEVICE_SESSION_KEY}_${activeUserId}`);
       if (existingForUser) {

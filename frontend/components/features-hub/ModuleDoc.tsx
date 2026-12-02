@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   AppWindow,
   Activity,
-  ClipboardCheck,
+  Wrench,
   Video,
   ScanText,
   Bug,
@@ -28,7 +28,7 @@ import StartBlock from "./StartBlock";
 const ICON_MAP: Record<string, LucideIcon> = {
   AppWindow,
   Activity,
-  ClipboardCheck,
+  Wrench,
   Video,
   ScanText,
   Bug,
@@ -59,7 +59,7 @@ export default function ModuleDoc({ feature, showStart = true }: ModuleDocProps)
         transition={{ duration: 0.5, ease: EASE }}
         className="space-y-6"
       >
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <span className="text-sky-400 font-mono text-xs tracking-widest uppercase">
             {feature.index}
           </span>
@@ -67,10 +67,22 @@ export default function ModuleDoc({ feature, showStart = true }: ModuleDocProps)
           <span className="text-xs px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/10 text-neutral-300">
             {feature.category}
           </span>
+          {feature.underMaintenance && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300">
+              <Wrench size={11} className="text-amber-400" />
+              Unavailable
+            </span>
+          )}
         </div>
 
         <div className="flex items-start gap-5">
-          <div className="w-14 h-14 rounded-2xl border border-white/10 bg-white/[0.04] flex items-center justify-center text-sky-400 shrink-0 mt-1 shadow-[0_0_20px_rgba(56,189,248,0.12)]">
+          <div
+            className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 mt-1 ${
+              feature.underMaintenance
+                ? "border-amber-500/25 bg-amber-500/10 text-amber-300 shadow-[0_0_20px_rgba(245,158,11,0.12)]"
+                : "border-white/10 bg-white/[0.04] text-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.12)]"
+            }`}
+          >
             <IconComponent size={26} strokeWidth={1.75} />
           </div>
 
@@ -253,6 +265,7 @@ export default function ModuleDoc({ feature, showStart = true }: ModuleDocProps)
             slug={feature.slug}
             shortName={feature.shortName}
             available={feature.available}
+            underMaintenance={feature.underMaintenance}
           />
         </motion.div>
       )}

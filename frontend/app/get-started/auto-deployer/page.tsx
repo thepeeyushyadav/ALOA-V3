@@ -42,6 +42,8 @@ import {
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import DeviceStatusBadge from "@/components/DeviceStatusBadge";
+import OperationHistorySection, { type HistoryDisplayRow } from "@/components/features/OperationHistorySection";
+import { useAuth } from "@/components/auth/AuthProvider";
 import { API_BASE_URL } from "@/lib/api";
 import { EASE } from "@/lib/motion";
 
@@ -719,6 +721,9 @@ function ProjectSourceCard({
 // MAIN AUTO-DEPLOYER PAGE
 // ═════════════════════════════════════════════════════════════════════════════
 export default function AutoDeployerPage() {
+  const { user } = useAuth();
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+
   // Mouse spotlight tracking matching ALOA flagship hero bar
   const mouseX = useMotionValue(0.5);
   const mouseY = useMotionValue(0.2);
@@ -1149,6 +1154,7 @@ export default function AutoDeployerPage() {
       appendLog(`FATAL: ${msg}`);
     } finally {
       setDeploying(false);
+      setHistoryRefresh((n) => n + 1);
     }
   };
 
@@ -1389,7 +1395,20 @@ export default function AutoDeployerPage() {
     await streamDeploy("/api/auto-deployer/deploy-fullstack", payload, initialSteps);
   };
 
-  const resetAll = () => {
+  const resetAll = useCallback(() => {
+    const wsIds = [
+      singleSlot.workspaceId,
+      backendSlot.workspaceId,
+      frontendSlot.workspaceId,
+    ].filter(Boolean);
+    for (const wsId of wsIds) {
+      fetch(`${API}/api/auto-deployer/workspace/${encodeURIComponent(wsId)}`, {
+        method: "DELETE",
+      }).catch(() => {});
+    }
+    setSingleSlot(INITIAL_SLOT);
+    setBackendSlot(INITIAL_SLOT);
+    setFrontendSlot(INITIAL_SLOT);
     setSteps([]);
     setLogs([]);
     setLaunchResult(null);
@@ -1397,7 +1416,58 @@ export default function AutoDeployerPage() {
     setLiveBackendUrl("");
     setLiveBackendRepoUrl("");
     setGuidedStage("backend");
-  };
+  }, [singleSlot.workspaceId, backendSlot.workspaceId, frontendSlot.workspaceId]);
+
+  useEffect(() => {
+    setSingleSlot(INITIAL_SLOT);
+    setBackendSlot(INITIAL_SLOT);
+    setFrontendSlot(INITIAL_SLOT);
+    setGithubPat("");
+    setRenderKey("");
+    setVercelToken("");
+    setTokenStatus({});
+    setSteps([]);
+    setLogs([]);
+    setLaunchResult(null);
+    setDeployError("");
+    setLiveBackendUrl("");
+    setLiveBackendRepoUrl("");
+  }, [user?.id]);
+
+  const mapDeployHistory = useCallback((raw: Record<string, unknown>): HistoryDisplayRow => {
+    const status = String(raw.deployment_status || "pending");
+    const tone: HistoryDisplayRow["badgeTone"] =
+      status === "success" ? "emerald" : status === "failed" ? "rose" : "amber";
+    const details = [];
+    if (raw.deployment_url) {
+      details.push({ label: "Live URL", value: String(raw.deployment_url), href: String(raw.deployment_url) });
+    }
+    if (raw.backend_url && raw.backend_url !== raw.deployment_url) {
+      details.push({ label: "Backend URL", value: String(raw.backend_url), href: String(raw.backend_url) });
+    }
+    if (raw.github_url) {
+      details.push({ label: "GitHub Repository", value: String(raw.github_url), href: String(raw.github_url) });
+    }
+    const meta = (raw.metadata && typeof raw.metadata === "object" ? raw.metadata : {}) as Record<string, unknown>;
+    if (meta.build_command || meta.start_command) {
+      details.push({
+        label: "Build Configuration",
+        value: `build: ${String(meta.build_command || "auto")} · start: ${String(meta.start_command || "auto")}`,
+      });
+    }
+    if (raw.error_summary) {
+      details.push({ label: "Sanitized Error Summary", value: String(raw.error_summary) });
+    }
+    return {
+      id: String(raw.id || ""),
+      title: String(raw.project_name || "Deployment"),
+      subtitle: `${String(raw.framework || "App")} · ${String(raw.deployment_platform || "vercel")}`,
+      badge: status,
+      badgeTone: tone,
+      timestamp: String(raw.created_at || raw.updated_at || ""),
+      details,
+    };
+  }, []);
 
   const activeTopologyStage: "source" | "backend" | "wire" | "frontend" | "live" = launchResult
     ? "live"
@@ -2481,6 +2551,16 @@ export default function AutoDeployerPage() {
             </motion.section>
           )}
         </AnimatePresence>
+
+        {/* Persistent Deployment History */}
+        <OperationHistorySection
+          title="Deployment History"
+          subtitle="Saved deployment outcomes, URLs, and sanitized diagnostics stored without deployment tokens or secrets."
+          endpoint="/api/auto-deployer/history"
+          emptyText="No deployment history recorded yet. Trigger a deployment above to track live builds across sessions."
+          refreshSignal={historyRefresh}
+          mapItem={mapDeployHistory}
+        />
 
         {/* Supported Stack Bento */}
         <section className="pt-4 border-t border-white/[0.06] grid grid-cols-1 sm:grid-cols-3 gap-4">

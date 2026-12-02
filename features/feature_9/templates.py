@@ -145,6 +145,32 @@ def render_ats_classic(profile):
         {"".join(exp_items)}
       </div>""")
 
+    # ── Internships ──
+    internships = profile.get("internships", [])
+    if internships:
+        intern_items = []
+        for intern in internships:
+            bullets = _build_bullets_html(intern.get("bullets", []))
+            title_company = f'<strong>{_esc(intern.get("company", ""))}</strong> — {_esc(intern.get("title", ""))}'
+            location = _esc(intern.get("location", ""))
+            dates = f'{_esc(intern.get("start_date", ""))} – {_esc(intern.get("end_date", ""))}'
+            intern_items.append(f"""
+        <div class="entry">
+          <div class="entry-header">
+            <span class="entry-title">{title_company}</span>
+            <span class="entry-date">{dates}</span>
+          </div>
+          <div class="entry-sub">
+            <span>{location}</span>
+          </div>
+{bullets}
+        </div>""")
+        sections.append(f"""
+      <div class="section">
+        <h2>Internships</h2>
+        {"".join(intern_items)}
+      </div>""")
+
     # ── Projects ──
     projects = profile.get("projects", [])
     if projects:
@@ -443,6 +469,32 @@ def render_modern_professional(profile):
       <h2><span class="section-icon">💼</span> Employment History</h2>
       <div class="timeline">
         {"".join(exp_items)}
+      </div>
+    </div>""")
+
+    # ── Internships ──
+    internships = profile.get("internships", [])
+    if internships:
+        intern_items = []
+        for intern in internships:
+            bullets = _build_bullets_html(intern.get("bullets", []))
+            intern_items.append(f"""
+        <div class="timeline-item">
+          <div class="timeline-dot"></div>
+          <div class="timeline-content">
+            <div class="entry-header">
+              <span class="job-title">{_esc(intern.get("title", ""))}</span>
+              <span class="job-date">{_esc(intern.get("start_date", ""))} – {_esc(intern.get("end_date", ""))}</span>
+            </div>
+            <div class="job-company">{_esc(intern.get("company", ""))} {("· " + _esc(intern.get("location", ""))) if intern.get("location") else ""}</div>
+{bullets}
+          </div>
+        </div>""")
+        sections.append(f"""
+    <div class="section">
+      <h2><span class="section-icon">🎓</span> Internships</h2>
+      <div class="timeline">
+        {"".join(intern_items)}
       </div>
     </div>""")
 
@@ -847,6 +899,27 @@ def render_creative_twocolumn(profile):
       <div class="main-section">
         <h2>💼 Employment History</h2>
         {"".join(exp_items)}
+      </div>""")
+
+    # Internships
+    internships = profile.get("internships", [])
+    if internships:
+        intern_items = []
+        for intern in internships:
+            bullets = _build_bullets_html(intern.get("bullets", []))
+            intern_items.append(f"""
+        <div class="main-entry">
+          <div class="main-entry-header">
+            <span class="main-entry-title">{_esc(intern.get("title", ""))}</span>
+            <span class="main-entry-date">{_esc(intern.get("start_date", ""))} – {_esc(intern.get("end_date", ""))}</span>
+          </div>
+          <div class="main-entry-company">{_esc(intern.get("company", ""))}</div>
+{bullets}
+        </div>""")
+        main_sections.append(f"""
+      <div class="main-section">
+        <h2>🎓 Internships</h2>
+        {"".join(intern_items)}
       </div>""")
 
     # Projects

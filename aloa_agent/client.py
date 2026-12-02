@@ -57,23 +57,68 @@ class AgentClient:
         self.agent_id: Optional[str] = None
         self.pairing_code: Optional[str] = None
         self.ws = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._reconnect_requested = False
         self._tasks: Set[asyncio.Task] = set()
 
     def stop(self):
         self.running = False
         for t in list(self._tasks):
             t.cancel()
+        if self._loop and self.ws:
+            try:
+                asyncio.run_coroutine_threadsafe(self.ws.close(), self._loop)
+            except Exception:
+                pass
+
+    def request_new_code(self):
+        """Request a fresh 6-character pairing code from the connected cloud backend."""
+        if not self._loop or not self.ws:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.ws.send(json.dumps({"type": "RENEW_CODE"})),
+                self._loop,
+            )
+        except Exception as exc:
+            logger.warning(f"Failed requesting new pairing code: {exc}")
+
+    def switch_server(self, new_server_url: str):
+        """Switch backend WebSocket URL live and reconnect immediately."""
+        clean = (new_server_url or "").strip()
+        if not clean:
+            return
+        self.server_url = clean
+        self.api_base_url = _ws_url_to_http_base(clean)
+        self._reconnect_requested = True
+        if self._loop and self.ws:
+            try:
+                asyncio.run_coroutine_threadsafe(self.ws.close(), self._loop)
+            except Exception:
+                pass
 
     async def run(self):
-        """Persistent connection loop with exponential backoff."""
+        """Persistent connection loop with exponential backoff and Render cold-start tolerance."""
+        self._loop = asyncio.get_running_loop()
+        if self.ui and hasattr(self.ui, "wait_ready"):
+            await self._loop.run_in_executor(None, self.ui.wait_ready, 5.0)
+
         delay = 2
         while self.running:
+            self._reconnect_requested = False
+            host_name = _ws_url_to_http_base(self.server_url).replace("https://", "").replace("http://", "")
             try:
                 if self.ui:
-                    self.ui.set_connected(False)
+                    hint = f"Waking {host_name}..." if "onrender.com" in host_name else f"Connecting to {host_name}..."
+                    self.ui.set_connected(False, host_name, status_hint=hint)
                     self.ui.log(f"Connecting to {self.server_url}...")
 
-                async with websockets.connect(self.server_url, ping_interval=20, ping_timeout=10) as ws:
+                async with websockets.connect(
+                    self.server_url,
+                    open_timeout=60,
+                    ping_interval=20,
+                    ping_timeout=15,
+                ) as ws:
                     self.ws = ws
                     delay = 2  # reset backoff on success
 
@@ -83,21 +128,22 @@ class AgentClient:
                         "hostname": socket.gethostname(),
                         "os": f"{platform.system()} {platform.release()}",
                         "version": "3.0.0",
-                        "timestamp": time.time()
+                        "timestamp": time.time(),
                     }
                     await ws.send(json.dumps(metadata))
 
                     # 2. Receive welcome / pairing code
                     msg_raw = await ws.recv()
                     data = json.loads(msg_raw)
-                    if data.get("type") == "REGISTERED":
+                    if data.get("type") in ("REGISTERED", "PAIRING_CODE"):
                         self.agent_id = data.get("agent_id")
                         self.pairing_code = data.get("pairing_code")
+                        ttl = int(data.get("ttl") or 300)
                         logger.info(f"Registered as {self.agent_id}. Pairing Code: {self.pairing_code}")
                         if self.ui:
-                            self.ui.set_connected(True, self.server_url.split("/")[2])
-                            self.ui.set_pairing_code(self.pairing_code)
-                            self.ui.log(f"Registered with cloud. Pairing Code: {self.pairing_code}")
+                            self.ui.set_connected(True, host_name)
+                            self.ui.set_pairing_code(self.pairing_code, ttl_sec=ttl)
+                            self.ui.log(f"Connected to {host_name}. Pairing Code: {self.pairing_code}")
 
                     # 3. Message loop (concurrent dispatch so STOP/STATUS never block behind long actions)
                     async for message in ws:
@@ -107,16 +153,28 @@ class AgentClient:
                         self._tasks.add(task)
                         task.add_done_callback(self._tasks.discard)
 
-            except (websockets.ConnectionClosed, ConnectionRefusedError, socket.gaierror) as e:
+            except (websockets.ConnectionClosed, ConnectionRefusedError, TimeoutError, socket.gaierror) as e:
+                self.ws = None
+                if self._reconnect_requested:
+                    delay = 1
+                    continue
                 logger.warning(f"Connection lost: {e}. Reconnecting in {delay}s...")
                 if self.ui:
-                    self.ui.set_connected(False)
-                    self.ui.log(f"Connection dropped. Retrying in {delay}s...")
+                    self.ui.set_connected(False, host_name)
+                    self.ui.log(f"Connection dropped ({type(e).__name__}). Retrying in {int(delay)}s...")
                 await asyncio.sleep(delay)
                 delay = min(delay * 1.5, 30)
             except Exception as e:
+                self.ws = None
+                if self._reconnect_requested:
+                    delay = 1
+                    continue
                 logger.error(f"Unexpected client error: {e}")
+                if self.ui:
+                    self.ui.set_connected(False, host_name)
+                    self.ui.log(f"Error: {e}. Retrying in {int(delay)}s...")
                 await asyncio.sleep(delay)
+                delay = min(delay * 1.5, 30)
 
     async def _process_message_safe(self, raw_message: str):
         try:
@@ -127,11 +185,27 @@ class AgentClient:
             logger.exception(f"Failed processing agent message: {exc}")
 
     async def _process_message(self, data: dict):
-        """Handle incoming command messages from cloud."""
+        """Handle incoming command or control messages from cloud."""
         msg_type = data.get("type")
         request_id = data.get("request_id")
         action = data.get("action")
         payload = data.get("payload", {})
+
+        if msg_type == "PAIRING_CODE":
+            self.pairing_code = data.get("pairing_code")
+            ttl = int(data.get("ttl") or 300)
+            logger.info(f"Renewed pairing code: {self.pairing_code}")
+            if self.ui and self.pairing_code:
+                self.ui.set_pairing_code(self.pairing_code, ttl_sec=ttl)
+                self.ui.log(f"Fresh pairing code generated: {self.pairing_code}")
+            return
+
+        if msg_type == "PAIRED":
+            logger.info("Browser session paired successfully.")
+            if self.ui:
+                self.ui.set_paired(True)
+                self.ui.log("Browser session paired! Laptop ready for remote commands.")
+            return
 
         if msg_type == "ACTION_DISPATCH":
             logger.info(f"Received action: {action} (request_id={request_id})")

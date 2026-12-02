@@ -144,15 +144,22 @@ def setup_cloud_workspace(repo_url, pat, dest_folder):
             capture_output=True, text=True, timeout=120
         )
         if result.returncode == 0:
+            # Scrub PAT from .git/config remote origin immediately after clone
+            subprocess.run(
+                ['git', 'remote', 'set-url', 'origin', repo_url],
+                cwd=dest_folder, capture_output=True, text=True,
+            )
             return True, "Cloned successfully."
         else:
-            return False, f"Git Clone Failed: {result.stderr.strip()}"
+            safe_err = (result.stderr or "").strip().replace(pat, "[REDACTED]") if pat else (result.stderr or "").strip()
+            return False, f"Git Clone Failed: {safe_err}"
     except Exception as e:
-        return False, f"System Error cloning repo: {str(e)}"
+        safe_msg = str(e).replace(pat, "[REDACTED]") if pat else str(e)
+        return False, f"System Error cloning repo: {safe_msg}"
 
 
-def push_to_cloud(dest_folder, commit_message="ALOA Cloud Healer: Applied fix"):
-    """Adds tracked/untracked files, commits, and pushes to remote."""
+def push_to_cloud(dest_folder, commit_message="ALOA Cloud Healer: Applied fix", repo_url=None, pat=None):
+    """Adds tracked/untracked files, commits, and pushes to remote cleanly without keeping PAT on disk."""
     try:
         subprocess.run(['git', 'add', '.'], cwd=dest_folder, capture_output=True, text=True)
 
@@ -163,17 +170,22 @@ def push_to_cloud(dest_folder, commit_message="ALOA Cloud Healer: Applied fix"):
         if "nothing to commit" in res_commit.stdout:
             return False, "No changes detected to push."
 
+        push_target = build_auth_url(repo_url, pat) if (repo_url and pat) else "origin"
         res_push = subprocess.run(
-            ['git', 'push', 'origin', 'HEAD'],
+            ['git', 'push', push_target, 'HEAD'],
             cwd=dest_folder, capture_output=True, text=True
         )
 
         if res_push.returncode == 0:
             return True, "Successfully pushed fixes to GitHub."
         else:
-            return False, f"Git Push Failed: {res_push.stderr.strip()}"
+            safe_err = (res_push.stderr or "").strip()
+            if pat:
+                safe_err = safe_err.replace(pat, "[REDACTED]")
+            return False, f"Git Push Failed: {safe_err}"
     except Exception as e:
-        return False, f"System Error pushing repo: {str(e)}"
+        safe_msg = str(e).replace(pat, "[REDACTED]") if pat else str(e)
+        return False, f"System Error pushing repo: {safe_msg}"
 
 
 # ══════════════════════════════════════════════════════════

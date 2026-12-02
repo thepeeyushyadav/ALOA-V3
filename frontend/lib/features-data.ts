@@ -31,6 +31,7 @@ export interface Feature {
   safety: string;
   tech: string[];
   available: boolean;
+  underMaintenance?: boolean;
 }
 
 export const FEATURES: Feature[] = [
@@ -159,66 +160,65 @@ export const FEATURES: Feature[] = [
     available: true,
   },
   {
-    slug: "attendance-automator",
+    slug: "under-maintenance",
     index: "03",
-    shortName: "Attendance",
-    fullName: "Attendance Automator",
+    shortName: "Under Maintenance",
+    fullName: "Under Maintenance",
     category: "Productivity",
-    icon: "ClipboardCheck",
-    tagline: "Marks attendance for an entire class in seconds via Excel",
+    icon: "Wrench",
+    tagline: "This module is undergoing redevelopment. A new automation experience is coming soon.",
     summary:
-      "Point it at your sheet, give the date and who was present, and ALOA fills the right cells and saves the file.",
+      "This module is undergoing redevelopment. A new automation experience is coming soon.",
     highlights: [
-      "Works directly on your Excel sheet",
-      "Flexible date formats",
-      "Writes P / A / L to the right cell",
+      "Reserved slot in the 10-module suite",
+      "Public access disabled during redevelopment",
+      "All other nine modules remain fully active",
     ],
     overview:
-      "Attendance Automator removes the repetitive cell-by-cell entry. Choose your workbook, pick the date and status columns, and ALOA matches student names and marks the sheet without touching anything else.",
+      "Module 03 is currently unavailable. This module is undergoing redevelopment. A new automation experience is coming soon.",
     steps: [
       {
-        title: "Choose your sheet",
-        body: "Native file dialog, with a preview of the first rows.",
+        title: "Module slot reserved",
+        body: "Position 03 of 10 stays reserved while the next automation capability is built.",
       },
       {
-        title: "Map the columns",
-        body: "Which holds the date, which holds the status.",
+        title: "Access temporarily paused",
+        body: "Web workspace triggers and public API endpoints return an unavailable maintenance status.",
       },
       {
-        title: "Give the date and names",
-        body: "Any common date format; who was present, absent or on leave.",
+        title: "Architecture redevelopment",
+        body: "Engineering is designing an updated multi-user experience for a future release.",
       },
       {
-        title: "ALOA marks and saves",
-        body: "P, A or L written to the right cell, then a file-safe save.",
+        title: "Upcoming rollout",
+        body: "Module 03 will reopen automatically once redevelopment and verification complete.",
       },
     ],
     capabilities: [
       {
-        title: "Smart date parsing",
-        body: "Understands arbitrary date formats and header structures.",
+        title: "Protected Maintenance State",
+        body: "Public triggers remain disabled across the dashboard until the new experience launches.",
       },
       {
-        title: "Name matching across every row",
-        body: "Tolerant matching that handles slight typos and formatting differences.",
+        title: "Backend HTTP 503 Guard",
+        body: "Server maintenance protection blocks public API requests cleanly with an unavailable status.",
       },
       {
-        title: "Safe save with a file lock",
-        body: "Ensures no workbook corruption through atomic file locks.",
+        title: "Zero Data Processing",
+        body: "No inputs, documents, or records are processed or stored by this slot while unavailable.",
       },
       {
-        title: "Bulk marking",
-        body: "Marks approximately 60 students in under 30 seconds.",
+        title: "Isolated Suite Stability",
+        body: "The remaining nine ALOA V3 automation modules operate independently without interruption.",
       },
     ],
     provide: [
-      "Your Excel attendance sheet (.xlsx)",
-      "The date column and the status column",
-      "The date to mark and each student's status",
+      "Nothing required — Module 03 is unavailable while undergoing redevelopment",
     ],
-    safety: "Only the attendance cells for the chosen date are changed.",
-    tech: ["pandas", "openpyxl", "tkinter"],
+    safety: "Module 03 is unavailable during redevelopment; no operations execute and no data is processed or stored.",
+    tech: ["Under Redevelopment", "HTTP 503 Guard", "Reserved Slot"],
     available: false,
+    underMaintenance: true,
   },
   {
     slug: "youtube-notes",
@@ -467,7 +467,7 @@ export const FEATURES: Feature[] = [
       "An error log or a description of the change",
     ],
     safety:
-      "Your token stays on your machine; changes are pushed only after you accept the diff.",
+      "Your PAT is used only during your active session and never stored in persistent history; changes are pushed only after you accept the diff.",
     tech: ["GitHub REST API", "Git", "AWS Bedrock", "ast", "difflib"],
     available: true,
   },
@@ -602,7 +602,7 @@ export const FEATURES: Feature[] = [
       "Raw notes, a LinkedIn PDF, or manual entries",
       "Optional: a job description",
     ],
-    safety: "Profiles are saved locally on your machine as JSON.",
+    safety: "Resume profiles are saved privately to your Supabase account with Row Level Security.",
     tech: ["Gemini", "PyPDF2", "WeasyPrint", "pdfkit"],
     available: true,
   },
@@ -664,7 +664,7 @@ export const FEATURES: Feature[] = [
       "Optional: companies, subreddits, PyPI packages",
     ],
     safety:
-      "Only public sources are read, and your watchlist is stored locally.",
+      "Only public sources are read, and your preferences are saved privately in your Supabase account.",
     tech: [
       "Groq",
       "BeautifulSoup",

@@ -61,7 +61,7 @@
 - [5. The 10 Core Automations (Exhaustive Technical Whitepapers)](#5-the-10-core-automations-exhaustive-technical-whitepapers)
   - [Feature 01: App Manager (Windows Package Management & Launcher)](#feature-01-app-manager-windows-package-management--launcher)
   - [Feature 02: System Doctor (Real-Time Vitals, Process Triage & Junk Purge)](#feature-02-system-doctor-real-time-vitals-process-triage--junk-purge)
-  - [Feature 03: Attendance Automator (Automated Academic Excel Engine)](#feature-03-attendance-automator-automated-academic-excel-engine)
+  - [Feature 03: Under Maintenance (Reserved Slot — Unavailable)](#feature-03-under-maintenance-unavailable)
   - [Feature 04: YouTube Smart Notes (Multimodal Extraction & PDF Study Guides)](#feature-04-youtube-smart-notes-multimodal-extraction--pdf-study-guides)
   - [Feature 05: Exam Pilot (Computer Vision OCR & Autonomous Quiz Solver)](#feature-05-exam-pilot-computer-vision-ocr--autonomous-quiz-solver)
   - [Feature 06: Code Healer (Autonomous Local Diagnostics, Healing & Diffing)](#feature-06-code-healer-autonomous-local-diagnostics-healing--diffing)
@@ -111,7 +111,7 @@ $$\boxed{\text{Perception}} \xrightarrow{\text{Natural Intent}} \boxed{\text{Cog
 | **System Privileges** | Shallow (Alarms, volume, basic apps) | None (Browser sandbox) | **Deep OS & Kernel Privileges via Companion Agent** |
 | **Software Management** | Can only open installed apps | Cannot inspect or install apps | **Full Winget installation, updates & uninstalls** |
 | **Code Debugging** | None | Generates advice without file access | **Reads files, executes projects, detects bugs & patches** |
-| **Spreadsheet Automation**| None | Generates CSV text only | **Direct OpenPyXL cell mutations & formula preservation** |
+| **Module 03 Slot** | None | Static text | **Under Maintenance (Redeveloping new automation experience)** |
 | **Screen Perception** | None | Static image uploads only | **Real-time MSS screen capture & Tesseract OCR loops** |
 | **Cloud Deployment** | None | Explains commands to run | **Automated GitHub push, Render & Vercel shipping** |
 | **Execution Safety** | Black-box opacity | Non-executable prose | **Granular human-in-the-loop diff & security approvals** |
@@ -128,7 +128,7 @@ $$\boxed{\text{Perception}} \xrightarrow{\text{Natural Intent}} \boxed{\text{Cog
 ### 1.4 Target Personas & Use-Case Landscapes
 
 1. **Software Developers:** Automated repository debugging, unified diff reviews, one-click cloud deployments, and continuous system monitoring.
-2. **Students & Researchers:** Instant YouTube lecture textbook generation with mathematical formulas, automated Excel attendance tracking, and OCR-powered exam practice.
+2. **Students & Researchers:** Instant YouTube lecture textbook generation with mathematical formulas and OCR-powered exam practice.
 3. **Job Seekers:** Dynamic ATS resume tailoring, bullet-point polishing with the STAR methodology, and instant PDF compilation.
 4. **Power Users & SysAdmins:** Scripted Windows software management, junk file cleanup, RAM/CPU process triage, and automated tech news radar.
 
@@ -160,7 +160,7 @@ ALOA V3 features an ultra-responsive, high-contrast dark visual architecture cra
         <br />
         <strong>Productivity & Academic Suite</strong>
         <br />
-        <em>YouTube Smart Notes, Excel Attendance Automator, and ATS-Optimized Resume Engine</em>
+        <em>YouTube Smart Notes, Exam Pilot, and ATS-Optimized Resume Engine</em>
       </td>
     </tr>
   </table>
@@ -363,8 +363,7 @@ data: {"status": "SUCCESS", "execution_time_ms": 4820}
 | `/api/apps/list` | `GET` | Returns installed Windows apps from registry & winget | None | `AppListResponse` |
 | `/api/apps/install` | `POST` | Dispatches silent winget installation pipeline | `AppActionRequest` | `JobQueuedResponse` |
 | `/api/apps/launch` | `POST` | Launches a local executable by name or path | `LaunchAppRequest` | `StatusResponse` |
-| `/api/attendance/parse` | `POST` | Ingests Excel spreadsheet and validates columns | `UploadFile` (Multipart) | `AttendanceRoster` |
-| `/api/attendance/mark` | `POST` | Applies cell mutations, styles, and recalculates sums | `MarkAttendanceRequest` | `AttendanceSummary` |
+| `/api/module-03` | `ANY` | Reserved Module 03 maintenance guard (returns `503 Unavailable`) | None | `HTTPException(503)` |
 | `/api/notes/summarize` | `POST` | Ingests YouTube URL, fetches transcript, returns notes | `NotesRequest` | `NotesResponse` |
 | `/api/notes/generate-pdf`| `POST` | Compiles formatted study guide PDF with formulas | `GeneratePdfRequest` | `FileDownloadResponse` |
 | `/api/exam/solve` | `POST` | Ingests screen crop, runs OCR, returns MCQ answer | `ExamSolveRequest` | `ExamSolution` |
@@ -512,63 +511,17 @@ System Doctor enforces a hardcoded safety barrier that prevents the termination 
 
 ---
 
-### Feature 03: Attendance Automator (Automated Academic Excel Engine)
+### Feature 03: Under Maintenance (Unavailable)
 
 **Assigned Developer:** Piyush Solanki (Full-Stack & AI Integration Developer)
 
-#### Problem Statement
-Academic institutions and administrative offices spend hundreds of hours manually updating student attendance sheets, calculating cumulative percentages, and identifying students at risk of attendance shortfalls.
+#### Status
+**Unavailable** — This module is undergoing redevelopment. A new automation experience is coming soon.
 
-#### Technical Architecture
-The Attendance Automator parses complex Excel spreadsheets (.xlsx, .xls) using `openpyxl` and `pandas`. It automatically identifies student identifier columns (Enrollment Numbers, Names, Roll Numbers), validates existing workbook formulas, records attendance changes, and recalculates aggregate percentages while preserving original workbook styling.
-
-```mermaid
-flowchart TD
-    Upload[Upload Excel Sheet .xlsx] --> Ingest[Load Workbook via openpyxl & pandas]
-    Ingest --> Detect[Auto-Detect Student Name & Enrollment Columns]
-    Detect --> RenderUI[Render Interactive Student Roster in UI]
-    RenderUI --> UserAction[User Marks Attendance P/A/L or Batch Simulates]
-    UserAction --> Mutate[Write Cell Values & Preserve Formulas]
-    Mutate --> FormulaRecalc[Recalculate Cumulative % & Shortfall Flags]
-    FormulaRecalc --> Export[Generate Formatted Excel Download]
-```
-
-#### Core Backend Implementation (`features/feature_3/core.py`)
-```python
-def load_and_view_data(file_path: str):
-    """Loads spreadsheet, cleans column headers, and returns normalized roster."""
-    df = pd.read_excel(file_path, dtype=str)
-    df.columns = df.columns.str.strip()
-    return df
-
-def mark_attendance(file_path: str, date_col: str, attendance_dict: Dict[str, str]):
-    """Mutates workbook cells and preserves font, alignment, and border styles."""
-    wb = load_workbook(file_path)
-    ws = wb.active
-    
-    # Locate or create the target date column
-    headers = [cell.value for cell in ws[1]]
-    if date_col not in headers:
-        ws.cell(row=1, column=len(headers) + 1, value=date_col)
-        col_idx = len(headers) + 1
-    else:
-        col_idx = headers.index(date_col) + 1
-
-    for row in range(2, ws.max_row + 1):
-        enrollment = str(ws.cell(row=row, column=1).value).strip()
-        if enrollment in attendance_dict:
-            status = attendance_dict[enrollment]
-            c = ws.cell(row=row, column=col_idx, value=status)
-            c.alignment = Alignment(horizontal="center", vertical="center")
-            c.font = Font(name="Calibri", bold=True, color="008000" if status == "P" else "FF0000")
-
-    wb.save(file_path)
-    return True
-```
-
-#### Workbook Safety Guarantees
-- Generates a timestamped `.bak` snapshot prior to executing any cell write operations.
-- Preserves existing workbook macros, formulas (`SUM`, `AVERAGE`), and conditional formatting rules.
+#### Availability & Protection
+- Module 03 remains reserved in its position (`03 / 10`) while undergoing redesign.
+- Public UI entrypoints display an **Unavailable** maintenance state and disable execution.
+- Backend API routes (`/api/module-03*`) enforce HTTP `503` maintenance protection without storing or processing user data.
 
 ---
 
@@ -948,13 +901,10 @@ python features/feature_2/runner.py
 # [4] Terminate Stuck Background Task by PID
 
 # ------------------------------------------------------------------------------
-# Feature 03: Attendance Automator (Spreadsheet Roster Mutator)
+# Feature 03: Under Maintenance (Unavailable)
 # ------------------------------------------------------------------------------
-python features/feature_3/runner.py
-# Usage:
-# [ALOA] Input path to target roster: data/students_sem4.xlsx
-# [ALOA] Enter Date Column [DD-MM-YYYY]: 23-11-2026
-# [ALOA] Marking 64 active student records... Success (Calculated % & flagged shortfalls).
+# Status: Unavailable — This module is undergoing redevelopment. A new automation experience is coming soon.
+# Access is disabled across CLI, Web UI, and public API (/api/module-03* returns HTTP 503).
 
 # ------------------------------------------------------------------------------
 # Feature 04: YouTube Smart Notes (Multimodal Study Guide Compiler)
@@ -1034,7 +984,7 @@ python features/feature_10/runner.py
 | :--- | :--- | :---: | :---: | :--- |
 | **01. App Manager** | Winget CLI subprocess execution | $\mathcal{O}(P)$ where $P$ is package size | $\sim 15\text{ MB}$ RSS | Download bandwidth bound to package size |
 | **02. System Doctor** | Directory tree walk for temporary cache | $\mathcal{O}(N)$ where $N$ is file count | $\sim 28\text{ MB}$ RSS | Zero network I/O (Local Win32 calls) |
-| **03. Attendance Automator** | Matrix column iteration & openpyxl style cloning | $\mathcal{O}(R \times C)$ row-column cells | $\sim 42\text{ MB}$ RSS | Zero network I/O (Local file serialization) |
+| **03. Under Maintenance** | Unavailable (Undergoing redevelopment) | — | — | Disabled (HTTP 503 Maintenance Guard) |
 | **04. YouTube Smart Notes** | Audio transcript retrieval & PDF layout builder | $\mathcal{O}(W)$ where $W$ is word count | $\sim 65\text{ MB}$ RSS | External calls to YouTube API & Gemini LLM |
 | **05. Exam Pilot** | Screen binarization & Tesseract OCR matrix | $\mathcal{O}(W \times H)$ pixel resolution | $\sim 110\text{ MB}$ RSS | Single low-latency multimodal LLM query |
 | **06. Code Healer** | Recursive AST traversal & test suite execution | $\mathcal{O}(F + T_{\text{tests}})$ | $\sim 85\text{ MB}$ RSS | Local execution + LLM patch generation query |
@@ -1162,9 +1112,9 @@ ALOA-V3-GitHub/
 │   │   ├── core.py                            # psutil telemetry & file system cleanup
 │   │   ├── runner.py                          # CLI runner
 │   │   └── __init__.py
-│   ├── feature_3/                             # Attendance Automator (Excel Engine)
-│   │   ├── core.py                            # openpyxl mutation & formula recalculation
-│   │   ├── runner.py                          # CLI runner
+│   ├── feature_3/                             # Reserved Module 03 (Under Maintenance)
+│   │   ├── core.py                            # Preserved internal module reference
+│   │   ├── runner.py                          # Preserved internal runner reference
 │   │   └── __init__.py
 │   ├── feature_4/                             # YouTube Smart Notes (Multimodal Notes)
 │   │   ├── core.py                            # Transcript extraction & fpdf2 rendering
@@ -1471,7 +1421,7 @@ services:
       <!-- ROW 5: Assigned Core Modules List -->
       <tr>
         <td width="33.33%" align="left" valign="top" style="padding: 10px 18px; font-size: 13px; line-height: 1.6;">
-          • <strong>Feature 03:</strong> Attendance Automator<br />
+          • <strong>Feature 03:</strong> Under Maintenance (Unavailable)<br />
           • <strong>Feature 04:</strong> YouTube Smart Notes<br />
           • <strong>Feature 09:</strong> Resume Engine<br />
           • <strong>Feature 10:</strong> ALOA Radar

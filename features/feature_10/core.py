@@ -39,6 +39,7 @@ WATCHLIST_PATH = os.path.join(ALOA_ROOT, "radar_watchlist.json")
 DEFAULT_WATCHLIST = {
     "user_name":        "",
     "current_role":     "",
+    "career_interests": [],
     "target_companies": [],
     "tech_stack":       ["Python", "JavaScript"],
     "keywords":         [],
@@ -924,7 +925,7 @@ ABSOLUTE RULES:
 #  MAIN BUILD FUNCTION
 # ──────────────────────────────────────────────────────────
 
-def build_brief(watchlist, force_refresh=False, cache_dir=None):
+def build_brief(watchlist, force_refresh=False, cache_dir=None, use_disk_cache=True):
     """
     Build the full Radar brief concurrently across all live sources.
     Uses today's cache unless force_refresh=True or watchlist changed.
@@ -932,7 +933,7 @@ def build_brief(watchlist, force_refresh=False, cache_dir=None):
     wl = normalize_watchlist(watchlist)
     fp = watchlist_fingerprint(wl)
 
-    if not force_refresh:
+    if use_disk_cache and not force_refresh:
         cached = load_cache(cache_dir=cache_dir)
         if cached and (cached.get("watchlist_hash") is None or cached.get("watchlist_hash") == fp):
             cached["from_cache"] = True
@@ -978,5 +979,8 @@ def build_brief(watchlist, force_refresh=False, cache_dir=None):
         }
 
     brief["report"] = ai_generate_report(wl, brief)
-    save_cache(brief, cache_dir=cache_dir)
+    if use_disk_cache:
+        save_cache(brief, cache_dir=cache_dir)
+    else:
+        brief["cached_at"] = datetime.now().isoformat()
     return brief

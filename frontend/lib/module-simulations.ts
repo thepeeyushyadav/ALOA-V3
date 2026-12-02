@@ -111,48 +111,28 @@ export const MODULE_SIMULATIONS: Record<string, ModuleSimulation> = {
     ],
     summaryMetric: "Avg. 3.2 GB Freed Per Scan",
   },
-  "attendance-automator": {
-    slug: "attendance-automator",
-    cliCommand: 'aloa attendance --sheet "CS301_Nov2026.xlsx" --date "2026-11-21"',
+  "under-maintenance": {
+    slug: "under-maintenance",
+    cliCommand: "aloa module-03 --status",
     specs: {
-      model: "Groq Llama 3.3 70B",
-      latency: "190ms",
-      engine: "openpyxl / pandas",
-      privacy: "Atomic Local File Lock",
+      model: "Reserved Slot (03 / 10)",
+      latency: "503 Unavailable",
+      engine: "Redevelopment In Progress",
+      privacy: "Zero Data Processed",
     },
     terminalLogs: [
       {
-        tag: "PARSER",
-        text: "Workbook parsed: 64 student records identified across active sheet",
-        color: "cyan",
-      },
-      {
-        tag: "DATE-MAP",
-        text: "Target column resolved: Col 'V' (Header: '21-Nov-2026')",
-        color: "blue",
-      },
-      {
-        tag: "FUZZY-NLP",
-        text: "Tolerant name matching: 58 Present, 4 Absent, 2 Leave mapped with 100% confidence",
+        tag: "STATUS",
+        text: "Module 03 is currently unavailable (HTTP 503 maintenance guard active)",
         color: "amber",
       },
       {
-        tag: "FILE-LOCK",
-        text: "Acquired safe Windows file lock on CS301_Nov2026.xlsx",
-        color: "violet",
-      },
-      {
-        tag: "WRITE",
-        text: "Writing P/A/L markers with original cell styling preserved",
-        color: "emerald",
-      },
-      {
-        tag: "SUCCESS",
-        text: "Committed 64 rows in 1.28s. Zero workbook corruption risk",
-        color: "emerald",
+        tag: "INFO",
+        text: "This module is undergoing redevelopment. A new automation experience is coming soon.",
+        color: "cyan",
       },
     ],
-    summaryMetric: "60+ Students Marked in <2s",
+    summaryMetric: "Unavailable — Redeveloping",
   },
   "youtube-notes": {
     slug: "youtube-notes",

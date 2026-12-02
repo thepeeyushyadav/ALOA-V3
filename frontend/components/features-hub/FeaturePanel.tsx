@@ -14,9 +14,9 @@ import {
   Check,
   ArrowDown,
   Lock,
+  Wrench,
   AppWindow,
   Activity,
-  ClipboardCheck,
   Video,
   ScanText,
   Bug,
@@ -32,7 +32,7 @@ import { EASE } from "@/lib/motion";
 const ICON_MAP: Record<string, LucideIcon> = {
   AppWindow,
   Activity,
-  ClipboardCheck,
+  Wrench,
   Video,
   ScanText,
   Bug,
@@ -86,18 +86,30 @@ export default function FeaturePanel({
       </button>
 
       <div className="relative z-10 flex flex-col space-y-6">
-        {/* Counter + Category Badge */}
-        <div className="flex items-center gap-3">
+        {/* Counter + Category + Availability Badge */}
+        <div className="flex flex-wrap items-center gap-3">
           <span className="font-mono text-xs tabular-nums text-neutral-400">
             {feature.index} / 10
           </span>
           <span className="text-xs px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/10 text-neutral-300">
             {feature.category}
           </span>
+          {feature.underMaintenance && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300">
+              <Wrench size={11} className="text-amber-400" />
+              Unavailable
+            </span>
+          )}
         </div>
 
         {/* Icon Tile */}
-        <div className="w-14 h-14 rounded-2xl border border-white/10 bg-white/[0.04] flex items-center justify-center text-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.12)]">
+        <div
+          className={`w-14 h-14 rounded-2xl border flex items-center justify-center ${
+            feature.underMaintenance
+              ? "border-amber-500/25 bg-amber-500/10 text-amber-300 shadow-[0_0_20px_rgba(245,158,11,0.12)]"
+              : "border-white/10 bg-white/[0.04] text-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.12)]"
+          }`}
+        >
           <IconComponent size={26} strokeWidth={1.75} />
         </div>
 
@@ -168,10 +180,23 @@ export default function FeaturePanel({
               <button
                 disabled
                 aria-disabled="true"
-                className="inline-flex items-center gap-2 border border-white/10 text-neutral-500 text-sm font-medium rounded-full px-6 py-3 cursor-not-allowed bg-white/[0.02]"
+                className={`inline-flex items-center gap-2 border text-sm font-medium rounded-full px-6 py-3 cursor-not-allowed ${
+                  feature.underMaintenance
+                    ? "border-amber-500/25 bg-amber-500/[0.06] text-amber-300/90"
+                    : "border-white/10 bg-white/[0.02] text-neutral-500"
+                }`}
               >
-                <Lock size={13} className="text-neutral-500" />
-                <span>Launching soon</span>
+                {feature.underMaintenance ? (
+                  <>
+                    <Wrench size={13} className="text-amber-400" />
+                    <span>Unavailable</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock size={13} className="text-neutral-500" />
+                    <span>Launching soon</span>
+                  </>
+                )}
               </button>
 
               {/* Tooltip */}
@@ -180,7 +205,9 @@ export default function FeaturePanel({
                   role="tooltip"
                   className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-1.5 rounded-lg bg-neutral-900 border border-white/10 text-neutral-300 text-xs whitespace-nowrap shadow-xl pointer-events-none z-30"
                 >
-                  This module opens in the next release
+                  {feature.underMaintenance
+                    ? "This module is undergoing redevelopment. A new automation experience is coming soon."
+                    : "This module opens in the next release"}
                 </div>
               )}
             </div>

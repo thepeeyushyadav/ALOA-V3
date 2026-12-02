@@ -8,18 +8,20 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Lock, ArrowRight } from "lucide-react";
+import { Lock, ArrowRight, Wrench } from "lucide-react";
 
 export interface StartBlockProps {
   slug: string;
   shortName: string;
   available?: boolean;
+  underMaintenance?: boolean;
 }
 
 export default function StartBlock({
   slug,
   shortName,
   available = false,
+  underMaintenance = false,
 }: StartBlockProps) {
   const [showTooltip, setShowTooltip] = useState(false);
 
@@ -28,13 +30,15 @@ export default function StartBlock({
       {/* Left Details */}
       <div>
         <span className="text-xs font-mono tracking-[0.25em] uppercase text-neutral-500 block mb-2">
-          Start
+          {underMaintenance ? "Status" : "Start"}
         </span>
         <h4 className="text-xl md:text-2xl font-light text-white mb-1">
-          Run {shortName}
+          {underMaintenance ? shortName : `Run ${shortName}`}
         </h4>
         <p className="text-xs md:text-sm text-neutral-400 font-light">
-          Requires the ALOA Agent running on your machine.
+          {underMaintenance
+            ? "This module is undergoing redevelopment. A new automation experience is coming soon."
+            : "Requires the ALOA Agent running on your machine."}
         </p>
       </div>
 
@@ -57,10 +61,23 @@ export default function StartBlock({
             <button
               disabled
               aria-disabled="true"
-              className="inline-flex items-center gap-2 border border-white/10 text-neutral-500 text-sm font-medium rounded-full px-6 py-3 cursor-not-allowed bg-white/[0.02]"
+              className={`inline-flex items-center gap-2 border text-sm font-medium rounded-full px-6 py-3 cursor-not-allowed ${
+                underMaintenance
+                  ? "border-amber-500/25 bg-amber-500/[0.06] text-amber-300/90"
+                  : "border-white/10 bg-white/[0.02] text-neutral-500"
+              }`}
             >
-              <Lock size={13} className="text-neutral-500" />
-              <span>Launching soon</span>
+              {underMaintenance ? (
+                <>
+                  <Wrench size={13} className="text-amber-400" />
+                  <span>Unavailable</span>
+                </>
+              ) : (
+                <>
+                  <Lock size={13} className="text-neutral-500" />
+                  <span>Launching soon</span>
+                </>
+              )}
             </button>
 
             {showTooltip && (
@@ -68,7 +85,9 @@ export default function StartBlock({
                 role="tooltip"
                 className="absolute bottom-full right-0 sm:left-1/2 sm:-translate-x-1/2 mb-2 px-3 py-1.5 rounded-lg bg-neutral-900 border border-white/10 text-neutral-300 text-xs whitespace-nowrap shadow-xl pointer-events-none z-30"
               >
-                This module opens in the next release
+                {underMaintenance
+                  ? "This module is undergoing redevelopment. A new automation experience is coming soon."
+                  : "This module opens in the next release"}
               </div>
             )}
           </div>
