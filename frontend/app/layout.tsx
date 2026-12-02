@@ -1,8 +1,11 @@
 import type { Metadata } from "next";
+import { Toaster } from "sonner";
 import "./globals.css";
 import SmoothScroll from "@/components/SmoothScroll";
+import { AuthProvider } from "@/components/auth/AuthProvider";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://www.aloav3.com"),
   title: "ALOA V3 — Autonomous Agent for Your Laptop",
   description:
     "ALOA V3 is an autonomous AI agent that reads your commands, reasons through a resilient multi-model backbone, and executes directly on your machine.",
@@ -31,7 +34,16 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body className="antialiased bg-black" suppressHydrationWarning>
-        <SmoothScroll>{children}</SmoothScroll>
+        <AuthProvider>
+          <SmoothScroll>{children}</SmoothScroll>
+        </AuthProvider>
+        <Toaster
+          position="bottom-center"
+          toastOptions={{
+            className:
+              "!rounded-full !border !border-neutral-200 !bg-white !text-neutral-900 !text-[13px] !px-5 !py-3 !shadow-xl",
+          }}
+        />
       </body>
     </html>
   );
