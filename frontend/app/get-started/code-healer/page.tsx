@@ -362,7 +362,15 @@ export default function CodeHealerPage() {
       const qs = sid ? `?session_id=${encodeURIComponent(sid)}` : "";
       const res = await fetch(`${API}/api/code-healer/browse-folder${qs}`);
       if (!res.ok) {
-        setPageError("Could not open folder picker — make sure backend is running on port 8000.");
+        let errDetail =
+          "Could not open folder picker — please pair your Windows Companion via Connect Laptop (top right) and try again.";
+        try {
+          const errJson = await res.json();
+          if (errJson?.detail) errDetail = String(errJson.detail);
+        } catch {
+          // keep user-friendly fallback message
+        }
+        setPageError(errDetail);
         return;
       }
       const data = await res.json();
@@ -374,7 +382,9 @@ export default function CodeHealerPage() {
         setPageError(data.message || data.error);
       }
     } catch {
-      setPageError("Backend not reachable. Start ALOA backend on port 8000 or Connect Laptop.");
+      setPageError(
+        "Backend unreachable or waking up — allow 30–45 seconds in cloud mode and connect your laptop via Connect Laptop."
+      );
     }
   };
 

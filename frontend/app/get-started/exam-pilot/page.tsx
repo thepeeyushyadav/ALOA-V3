@@ -369,16 +369,13 @@ export default function ExamPilotPage() {
       <div className={`${isHudPopout ? "max-w-md px-4 py-5" : "max-w-xl px-6 py-12 pb-24"} mx-auto`}>
         {!isHudPopout && (
           <>
-            <div className="flex items-center justify-between gap-3 mb-8">
-              <Link
-                href="/get-started"
-                className="inline-flex items-center gap-2 text-sm text-neutral-500 hover:text-white transition-colors"
-              >
-                <span>←</span>
-                <span>Back to modules</span>
-              </Link>
-              <DeviceStatusBadge variant="dark" />
-            </div>
+            <Link
+              href="/get-started"
+              className="inline-flex items-center gap-2 text-sm text-neutral-500 hover:text-white transition-colors mb-8"
+            >
+              <span>←</span>
+              <span>Back to modules</span>
+            </Link>
 
             <div className="flex items-center gap-3 mb-2">
               <span className="text-xs font-mono text-neutral-500">05 / 10</span>
@@ -456,13 +453,18 @@ export default function ExamPilotPage() {
         )}
 
         {cloudUnpaired && (
-          <div className="mb-5 flex items-start gap-3 p-4 rounded-xl bg-amber-500/5 border border-amber-500/20">
-            <span className="text-amber-400 text-lg shrink-0">💻</span>
-            <div>
-              <p className="text-sm text-white font-medium">Connect Windows Companion Agent</p>
-              <p className="text-xs text-neutral-400 mt-1">
-                In cloud mode, click <span className="text-white">Connect Laptop</span> (top right) and enter the 6-character pairing code from your ALOA Companion app.
-              </p>
+          <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-amber-500/5 border border-amber-500/20">
+            <div className="flex items-start gap-3">
+              <span className="text-amber-400 text-lg shrink-0">💻</span>
+              <div>
+                <p className="text-sm text-white font-medium">Connect Windows Companion Agent</p>
+                <p className="text-xs text-neutral-400 mt-1">
+                  In cloud mode, click <span className="text-white">Connect Laptop</span> and enter the 6-character pairing code from your ALOA Companion app.
+                </p>
+              </div>
+            </div>
+            <div className="shrink-0">
+              <DeviceStatusBadge variant="dark" />
             </div>
           </div>
         )}

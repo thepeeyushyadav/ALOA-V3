@@ -326,8 +326,8 @@ export default function YouTubeNotesPage() {
           <div className="mb-6 flex items-start gap-3 p-4 rounded-xl bg-red-500/5 border border-red-500/20">
             <span className="text-red-400 text-lg shrink-0">⚠</span>
             <div>
-              <p className="text-sm text-white font-medium">ALOA Agent is not running</p>
-              <p className="text-xs text-neutral-400 mt-1">Start it: <code className="text-sky-400 bg-white/[0.04] px-1.5 py-0.5 rounded">uvicorn backend.server:app --port 8000</code></p>
+              <p className="text-sm text-white font-medium">Backend unreachable or waking up</p>
+              <p className="text-xs text-neutral-400 mt-1">Allow 30–45 seconds for cloud backend wake-up and try again.</p>
             </div>
           </div>
         )}

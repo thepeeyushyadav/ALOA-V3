@@ -41,7 +41,6 @@ import {
 } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
-import DeviceStatusBadge from "@/components/DeviceStatusBadge";
 import OperationHistorySection, { type HistoryDisplayRow } from "@/components/features/OperationHistorySection";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { API_BASE_URL } from "@/lib/api";
@@ -1514,7 +1513,6 @@ export default function AutoDeployerPage() {
             <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-sky-400/25 bg-sky-400/10 text-[11px] font-mono uppercase tracking-[0.14em] text-sky-300">
               <Rocket size={13} /> Feature 08 · Auto-Deployer
             </span>
-            <DeviceStatusBadge variant="dark" />
           </motion.div>
 
           <motion.h1

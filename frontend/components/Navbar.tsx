@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { Menu, X, LogOut, LayoutGrid, Check, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/components/auth/AuthProvider";
+import DeviceStatusBadge from "@/components/DeviceStatusBadge";
 
 export interface NavbarProps {
   variant?: "light" | "dark";
@@ -85,6 +86,7 @@ export default function Navbar({ variant }: NavbarProps) {
   // If explicitly passed, use it.
   // Otherwise, default to "light" for "/" (homepage), and "dark" for all other pages.
   const isDark = variant !== undefined ? variant === "dark" : pathname !== "/";
+  const inWorkspace = Boolean(pathname && pathname.startsWith("/get-started"));
 
   // Active logic: match current pathname to link href (strip hash for comparison)
   const isLinkActive = (href: string) => {
@@ -155,8 +157,13 @@ export default function Navbar({ variant }: NavbarProps) {
           </div>
         </div>
 
-        {/* Right: Auth actions + Mobile hamburger */}
+        {/* Right: Device pairing + Auth actions + Mobile hamburger */}
         <div className="flex items-center gap-3">
+          {!loading && user && inWorkspace && (
+            <div className="hidden md:block">
+              <DeviceStatusBadge variant={isDark ? "dark" : "light"} />
+            </div>
+          )}
           {!loading && user ? (
             <div ref={menuRef} className="relative hidden md:block">
               <button
@@ -382,29 +389,36 @@ export default function Navbar({ variant }: NavbarProps) {
             }`}
           >
             {!loading && user ? (
-              <>
-                <Link
-                  href="/get-started"
-                  onClick={() => setMobileOpen(false)}
-                  className={`flex-1 flex items-center justify-center gap-2 py-2.5 text-sm rounded-full border transition-colors ${
-                    isDark
-                      ? "border-white/15 text-white hover:bg-white/5"
-                      : "border-neutral-300 text-neutral-900 hover:bg-neutral-100 font-medium"
-                  }`}
-                >
-                  <span className="truncate max-w-[140px]">{displayName}</span>
-                </Link>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileOpen(false);
-                    void signOut();
-                  }}
-                  className="flex-1 text-center py-2.5 text-sm font-medium rounded-full bg-rose-600 text-white hover:bg-rose-500 transition-colors"
-                >
-                  Log out
-                </button>
-              </>
+              <div className="w-full space-y-2.5">
+                {inWorkspace && (
+                  <div className="flex justify-center">
+                    <DeviceStatusBadge variant={isDark ? "dark" : "light"} />
+                  </div>
+                )}
+                <div className="flex items-center gap-3">
+                  <Link
+                    href="/get-started"
+                    onClick={() => setMobileOpen(false)}
+                    className={`flex-1 flex items-center justify-center gap-2 py-2.5 text-sm rounded-full border transition-colors ${
+                      isDark
+                        ? "border-white/15 text-white hover:bg-white/5"
+                        : "border-neutral-300 text-neutral-900 hover:bg-neutral-100 font-medium"
+                    }`}
+                  >
+                    <span className="truncate max-w-[140px]">{displayName}</span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      void signOut();
+                    }}
+                    className="flex-1 text-center py-2.5 text-sm font-medium rounded-full bg-rose-600 text-white hover:bg-rose-500 transition-colors"
+                  >
+                    Log out
+                  </button>
+                </div>
+              </div>
             ) : (
               <>
                 <Link

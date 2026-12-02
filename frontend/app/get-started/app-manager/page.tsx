@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import DeviceStatusBadge from "@/components/DeviceStatusBadge";
 import { useAuth } from "@/components/auth/AuthProvider";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -289,16 +290,18 @@ export default function AppManagerPage() {
 
         {/* ── Agent Offline Banner ── */}
         {agentOffline && (
-          <div className="mb-6 flex items-start gap-3 p-4 rounded-xl bg-red-500/5 border border-red-500/20">
-            <span className="text-red-400 text-lg shrink-0">⚠</span>
-            <div>
-              <p className="text-sm text-white font-medium">ALOA Agent is not running</p>
-              <p className="text-xs text-neutral-400 mt-1">
-                Start the agent first:{" "}
-                <code className="text-sky-400 bg-white/[0.04] px-1.5 py-0.5 rounded">
-                  uvicorn backend.server:app --port 8000
-                </code>
-              </p>
+          <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-red-500/5 border border-red-500/20">
+            <div className="flex items-start gap-3">
+              <span className="text-red-400 text-lg shrink-0">⚠</span>
+              <div>
+                <p className="text-sm text-white font-medium">Backend unreachable or waking up</p>
+                <p className="text-xs text-neutral-400 mt-1">
+                  If running in cloud mode, allow 30–45 seconds for backend wake-up and ensure your Windows Companion is paired.
+                </p>
+              </div>
+            </div>
+            <div className="shrink-0">
+              <DeviceStatusBadge variant="dark" />
             </div>
           </div>
         )}
@@ -510,12 +513,20 @@ export default function AppManagerPage() {
                   <p className="text-sm text-neutral-400 mt-1">{errorMsg.detail}</p>
                 </div>
               </div>
-              <button
-                onClick={handleReset}
-                className="w-full border border-white/10 text-neutral-400 hover:text-white text-sm rounded-xl py-3 transition-colors"
-              >
-                Try again
-              </button>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                {(errorMsg.title.toLowerCase().includes("device") ||
+                  errorMsg.detail.toLowerCase().includes("companion")) && (
+                  <div className="flex items-center justify-center sm:justify-start">
+                    <DeviceStatusBadge variant="dark" />
+                  </div>
+                )}
+                <button
+                  onClick={handleReset}
+                  className="flex-1 border border-white/10 text-neutral-400 hover:text-white text-sm rounded-xl py-3 transition-colors"
+                >
+                  Try again
+                </button>
+              </div>
             </div>
           </div>
         )}
