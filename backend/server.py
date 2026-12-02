@@ -19,10 +19,11 @@ import psutil
 from datetime import datetime
 from typing import AsyncGenerator, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
+from backend.auth import AuthenticatedUser, get_current_user, safe_user_namespace
 from backend.device_manager import device_manager
 from aloa_agent.actions import (
     WINGET_KNOWN_IDS,
@@ -77,6 +78,7 @@ from features.feature_6.core import (
 )
 
 from features.feature_9.core import (
+    PROFILES_DIR as RESUME_PROFILES_DIR,
     create_empty_profile,
     save_profile,
     load_profile,
@@ -169,18 +171,42 @@ async def websocket_agent_endpoint(websocket: WebSocket):
         if agent_id:
             await device_manager.unregister_agent(agent_id)
 
+def _user_resume_dir(user: AuthenticatedUser) -> str:
+    """Return isolated directory for a user's saved Resume Engine profiles."""
+    path = os.path.join(RESUME_PROFILES_DIR, safe_user_namespace(user.user_id))
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _assert_owner(owner_id: Optional[str], user: AuthenticatedUser, label: str = "resource"):
+    """Verify the authenticated user owns the target in-memory session or workspace."""
+    if not owner_id or owner_id != user.user_id:
+        raise HTTPException(status_code=403, detail=f"Forbidden: {label} belongs to another user.")
+
+
 @app.post("/api/device/pair")
-async def pair_device(req: PairDeviceRequest):
-    """Pair browser session with connected Windows companion laptop."""
-    res = await device_manager.pair_session(req.session_id, req.code)
+async def pair_device(
+    req: PairDeviceRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Pair browser session with connected Windows companion laptop for the current user."""
+    res = await device_manager.pair_session(req.session_id, req.code, user_id=current_user.user_id)
     if not res.get("success"):
-        raise HTTPException(status_code=400, detail=res.get("error", "Pairing failed"))
+        status_code = 403 if "Forbidden" in str(res.get("error", "")) else 400
+        raise HTTPException(status_code=status_code, detail=res.get("error", "Pairing failed"))
     return res
 
 @app.get("/api/device/status")
-async def device_status(session_id: str = ""):
-    """Check if browser session has an active, connected Windows laptop."""
-    agent_info = device_manager.get_agent_for_session(session_id) if session_id else None
+async def device_status(
+    session_id: str = "",
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Check if current user's browser session has an active, connected Windows laptop."""
+    agent_info = (
+        device_manager.get_agent_for_session(session_id, user_id=current_user.user_id)
+        if session_id
+        else None
+    )
     if not agent_info:
         if is_cloud_environment():
             return {
@@ -423,7 +449,10 @@ def health():
 
 
 @app.post("/api/app-manager/generate")
-async def generate(req: GenerateRequest):
+async def generate(
+    req: GenerateRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
     Step 1 â€” AI reads user intent, returns friendly structured data.
     Raw command stays on the server; UI never sees it.
@@ -439,7 +468,10 @@ async def generate(req: GenerateRequest):
 
 
 @app.post("/api/app-manager/execute")
-async def execute(req: ExecuteRequest):
+async def execute(
+    req: ExecuteRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
     Step 2 — Execute safely, streaming friendly status steps via SSE.
     If a user's Windows Companion Agent is connected, routes execution to that laptop.
@@ -454,7 +486,9 @@ async def execute(req: ExecuteRequest):
                        "detail":f"{req.action_label} {req.app_name}"})
             await asyncio.sleep(0.2)
 
-            is_paired = req.session_id and bool(device_manager.get_agent_for_session(req.session_id))
+            is_paired = req.session_id and bool(
+                device_manager.get_agent_for_session(req.session_id, user_id=current_user.user_id)
+            )
 
             if is_paired:
                 assert req.session_id is not None
@@ -462,13 +496,19 @@ async def execute(req: ExecuteRequest):
                            "message":"Dispatching to your laptop...",
                            "detail":"Awaiting local security approval on your computer"})
 
-                res = await device_manager.dispatch_action(req.session_id, "APP_MANAGER_EXECUTE", {
-                    "action": req.action,
-                    "app_name": req.app_name,
-                    "app_id": req.app_id or req.app_name,
-                    "source": req.source,
-                    "action_label": req.action_label
-                }, timeout_sec=180)
+                res = await device_manager.dispatch_action(
+                    req.session_id,
+                    "APP_MANAGER_EXECUTE",
+                    {
+                        "action": req.action,
+                        "app_name": req.app_name,
+                        "app_id": req.app_id or req.app_name,
+                        "source": req.source,
+                        "action_label": req.action_label,
+                    },
+                    timeout_sec=180,
+                    user_id=current_user.user_id,
+                )
 
                 if res.get("success"):
                     agent_res = res.get("result", {})
@@ -757,15 +797,20 @@ def _collect_local_top_processes(limit: int = 5) -> list:
 
 
 @app.get("/api/system-doctor/scan")
-async def system_doctor_scan(session_id: Optional[str] = None):
+async def system_doctor_scan(
+    session_id: Optional[str] = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Scan CPU, RAM, disk, top processes — dispatches to paired laptop or falls back to server metrics."""
     loop = asyncio.get_event_loop()
 
     # Route to paired Windows laptop if online
     if session_id:
-        agent_info = device_manager.get_agent_for_session(session_id)
+        agent_info = device_manager.get_agent_for_session(session_id, user_id=current_user.user_id)
         if agent_info:
-            res = await device_manager.dispatch_action(session_id, "GET_SYSTEM_METRICS", {}, timeout_sec=15)
+            res = await device_manager.dispatch_action(
+                session_id, "GET_SYSTEM_METRICS", {}, timeout_sec=15, user_id=current_user.user_id
+            )
             if res.get("success"):
                 d = res.get("result", {})
                 cpu = round(d.get("cpu_pct", 0), 1)
@@ -876,7 +921,10 @@ class KillRequest(BaseModel):
 
 
 @app.post("/api/system-doctor/kill")
-async def system_doctor_kill(req: KillRequest):
+async def system_doctor_kill(
+    req: KillRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Kill a process by name. Dispatches to paired companion agent or runs locally with security constraints."""
     proc_name = req.process_name.strip()
     if not proc_name:
@@ -891,10 +939,14 @@ async def system_doctor_kill(req: KillRequest):
 
     # Route to paired Windows laptop if online
     if req.session_id:
-        agent_info = device_manager.get_agent_for_session(req.session_id)
+        agent_info = device_manager.get_agent_for_session(req.session_id, user_id=current_user.user_id)
         if agent_info:
             res = await device_manager.dispatch_action(
-                req.session_id, "KILL_PROCESS", {"process_name": proc_name}, timeout_sec=20
+                req.session_id,
+                "KILL_PROCESS",
+                {"process_name": proc_name},
+                timeout_sec=20,
+                user_id=current_user.user_id,
             )
             success = res.get("success", False)
             return {
@@ -931,7 +983,10 @@ class CleanupRequest(BaseModel):
 
 
 @app.post("/api/system-doctor/cleanup")
-async def system_doctor_cleanup(req: Optional[CleanupRequest] = None):
+async def system_doctor_cleanup(
+    req: Optional[CleanupRequest] = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Clean junk files — streams friendly SSE progress steps, routing to companion agent if paired."""
     session_id = req.session_id if req else None
 
@@ -940,11 +995,13 @@ async def system_doctor_cleanup(req: Optional[CleanupRequest] = None):
         try:
             # Check paired companion
             if session_id:
-                agent_info = device_manager.get_agent_for_session(session_id)
+                agent_info = device_manager.get_agent_for_session(session_id, user_id=current_user.user_id)
                 if agent_info:
                     yield sse({"type": "step", "index": 0, "status": "active",
                                "message": f"Dispatching cleanup to {agent_info.get('hostname')}...", "detail": "Waiting for local user approval"})
-                    res = await device_manager.dispatch_action(session_id, "SYSTEM_CLEANUP", {}, timeout_sec=60)
+                    res = await device_manager.dispatch_action(
+                        session_id, "SYSTEM_CLEANUP", {}, timeout_sec=60, user_id=current_user.user_id
+                    )
                     if res.get("success"):
                         yield sse({"type": "step", "index": 1, "status": "done",
                                    "message": "Remote cleanup finished!", "detail": "Temp files cleared on companion"})
@@ -991,8 +1048,9 @@ async def system_doctor_cleanup(req: Optional[CleanupRequest] = None):
 
 import tempfile
 
-# In-memory session store: session_id â†’ CloudHealerAgent
+# In-memory session store: session_id → CloudHealerAgent
 _cloud_agents: dict[str, CloudHealerAgent] = {}
+_cloud_owners: dict[str, str] = {}
 _cloud_meta:   dict[str, dict] = {}   # session_id â†’ {repo_url, folder, branch}
 
 class CloudConnectRequest(BaseModel):
@@ -1022,7 +1080,10 @@ GITHUB_REPO_REGEX = re.compile(r"^https://github\.com/[a-zA-Z0-9_\-\.]+/[a-zA-Z0
 
 
 @app.post("/api/cloud-healer/connect")
-async def cloud_connect(req: CloudConnectRequest):
+async def cloud_connect(
+    req: CloudConnectRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Clone repo + create CloudHealerAgent session. Returns session_id + file tree."""
     repo_url = req.repo_url.strip()
     pat = req.pat.strip()
@@ -1094,6 +1155,7 @@ async def cloud_connect(req: CloudConnectRequest):
         "repo_name": repo_name,
         "pat": pat,
     }
+    _cloud_owners[session_id] = current_user.user_id
 
     return {
         "session_id": session_id,
@@ -1203,12 +1265,16 @@ def _cloud_gemini_agentic(agent, user_message: str):
 
 
 @app.post("/api/cloud-healer/chat")
-async def cloud_chat(req: CloudChatRequest):
+async def cloud_chat(
+    req: CloudChatRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Send message to agent. Returns AI reply + whether a fix is pending."""
     agent = _cloud_agents.get(req.session_id)
     meta  = _cloud_meta.get(req.session_id)
     if not agent or not meta:
         raise HTTPException(status_code=404, detail="Session not found. Re-connect the repo.")
+    _assert_owner(_cloud_owners.get(req.session_id), current_user, "cloud session")
 
     loop = asyncio.get_event_loop()
     ai_text, has_changes = await loop.run_in_executor(
@@ -1295,12 +1361,16 @@ def _parse_unified_diff(diff_text: str) -> list:
 
 
 @app.post("/api/cloud-healer/apply")
-async def cloud_apply(req: CloudApplyRequest):
+async def cloud_apply(
+    req: CloudApplyRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Apply the pending fix to the local cloned workspace."""
     agent = _cloud_agents.get(req.session_id)
     meta  = _cloud_meta.get(req.session_id)
     if not agent or not meta:
         raise HTTPException(status_code=404, detail="Session not found.")
+    _assert_owner(_cloud_owners.get(req.session_id), current_user, "cloud session")
 
     # Validate pending_file against path traversal
     if agent.pending_file:
@@ -1331,12 +1401,16 @@ async def cloud_apply(req: CloudApplyRequest):
 
 
 @app.post("/api/cloud-healer/push")
-async def cloud_push(req: CloudPushRequest):
+async def cloud_push(
+    req: CloudPushRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Push the applied fix to GitHub with full ALOA V3 commit details."""
     agent = _cloud_agents.get(req.session_id)
     meta  = _cloud_meta.get(req.session_id)
     if not agent or not meta:
         raise HTTPException(status_code=404, detail="Session not found.")
+    _assert_owner(_cloud_owners.get(req.session_id), current_user, "cloud session")
 
     loop = asyncio.get_event_loop()
 
@@ -1382,9 +1456,15 @@ async def cloud_push(req: CloudPushRequest):
 
 
 @app.delete("/api/cloud-healer/session/{session_id}")
-async def cloud_session_delete(session_id: str):
+async def cloud_session_delete(
+    session_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Clean up session and delete cloned workspace."""
     import shutil as _shutil
+    if session_id in _cloud_owners:
+        _assert_owner(_cloud_owners.get(session_id), current_user, "cloud session")
+    _cloud_owners.pop(session_id, None)
     meta = _cloud_meta.pop(session_id, None)
     _cloud_agents.pop(session_id, None)
     if meta:
@@ -1432,17 +1512,28 @@ NOTES_DIR          = os.path.join(PROJECT_ROOT, "backend", "outputs", "youtube_n
 NOTES_HISTORY_FILE = os.path.join(PROJECT_ROOT, "backend", "youtube_notes_history.json")
 os.makedirs(NOTES_DIR, exist_ok=True)
 
-def _load_yt_history():
-    if os.path.exists(NOTES_HISTORY_FILE):
+def _user_notes_paths(user: AuthenticatedUser) -> tuple[str, str]:
+    """Return isolated notes directory and history JSON path for a verified user."""
+    ns = safe_user_namespace(user.user_id)
+    user_dir = os.path.join(NOTES_DIR, ns)
+    os.makedirs(user_dir, exist_ok=True)
+    return user_dir, os.path.join(user_dir, "history.json")
+
+
+def _load_yt_history(history_file: Optional[str] = None):
+    target = history_file or NOTES_HISTORY_FILE
+    if os.path.exists(target):
         try:
-            with open(NOTES_HISTORY_FILE, "r", encoding="utf-8") as f:
+            with open(target, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             pass
     return []
 
-def _save_yt_history(entries):
-    with open(NOTES_HISTORY_FILE, "w", encoding="utf-8") as f:
+def _save_yt_history(entries, history_file: Optional[str] = None):
+    target = history_file or NOTES_HISTORY_FILE
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    with open(target, "w", encoding="utf-8") as f:
         json.dump(entries[:20], f, ensure_ascii=False, indent=2)
 
 def _extract_title(md: str) -> str:
@@ -1508,17 +1599,22 @@ class YTNotesRequest(BaseModel):
 
 
 @app.get("/api/youtube-notes/history")
-def yt_history():
-    return _load_yt_history()
+def yt_history(current_user: AuthenticatedUser = Depends(get_current_user)):
+    _, history_file = _user_notes_paths(current_user)
+    return _load_yt_history(history_file)
 
 
 @app.get("/api/youtube-notes/download/{filename}")
-def yt_download(filename: str):
+def yt_download(
+    filename: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     safe = os.path.basename(filename)
     safe = re.sub(r"[^a-zA-Z0-9_\-\.]", "", safe)
     if not safe or not safe.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Invalid PDF filename requested.")
-    canonical_notes = os.path.realpath(os.path.abspath(NOTES_DIR))
+    user_notes_dir, _ = _user_notes_paths(current_user)
+    canonical_notes = os.path.realpath(os.path.abspath(user_notes_dir))
     target_abs = os.path.abspath(os.path.join(canonical_notes, safe))
     canonical_target = os.path.realpath(target_abs)
     try:
@@ -1530,8 +1626,12 @@ def yt_download(filename: str):
 
 
 @app.post("/api/youtube-notes/generate")
-async def yt_generate(req: YTNotesRequest):
-    """Stream SSE: fetch transcript â†’ AI notes â†’ save PDF â†’ history."""
+async def yt_generate(
+    req: YTNotesRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Stream SSE: fetch transcript → AI notes → save user-isolated PDF → history."""
+    user_notes_dir, user_history_file = _user_notes_paths(current_user)
 
     if not _F4_OK:
         async def err():
@@ -1612,19 +1712,19 @@ async def yt_generate(req: YTNotesRequest):
             md_file    = f"{note_id}_{safe_name}.md"
             pdf_file   = f"{note_id}_{safe_name}.pdf"
 
-            with open(os.path.join(NOTES_DIR, md_file), "w", encoding="utf-8") as f:
+            with open(os.path.join(user_notes_dir, md_file), "w", encoding="utf-8") as f:
                 f.write(notes_md)
 
             pdf_ok = await loop.run_in_executor(
-                None, _write_pdf, title, notes_md, os.path.join(NOTES_DIR, pdf_file)
+                None, _write_pdf, title, notes_md, os.path.join(user_notes_dir, pdf_file)
             )
             if not pdf_ok:
                 yield sse({"type": "error", "message": "PDF generation failed",
                            "detail": "Notes were written but PDF could not be created"})
                 return
 
-            # Save to history
-            history = _load_yt_history()
+            # Save to user-isolated history
+            history = _load_yt_history(user_history_file)
             history.insert(0, {
                 "id":          note_id,
                 "url":         req.url,
@@ -1634,7 +1734,7 @@ async def yt_generate(req: YTNotesRequest):
                 "pdf_file":    pdf_file if pdf_ok else None,
                 "word_count":  word_count,
             })
-            _save_yt_history(history)
+            _save_yt_history(history, user_history_file)
 
             yield sse({"type": "step", "index": 3, "status": "done",
                        "message": "Files saved!", "detail": "PDF and Markdown ready"})
@@ -1662,8 +1762,9 @@ async def yt_generate(req: YTNotesRequest):
 # FEATURE 6 â€” CODE HEALER
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-# In-memory session store: session_id â†’ ALOAAgent instance
+# In-memory session store: session_id → ALOAAgent instance
 _ch_agents: dict[str, ALOAAgent] = {}
+_ch_owners: dict[str, str] = {}
 
 class CHScanRequest(BaseModel):
     folder: str
@@ -1747,16 +1848,21 @@ def _compute_diff(original: str, fixed: str, filename: str) -> list:
 
 
 @app.get("/api/code-healer/browse-folder")
-async def ch_browse_folder(session_id: Optional[str] = None):
+async def ch_browse_folder(
+    session_id: Optional[str] = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Open native Windows folder picker dialog via PowerShell (local) or dispatch to paired companion (cloud)."""
     import features.feature_6.core as _f6
     _f6.GEMINI_MODELS = list(_ROUTER_GEMINI_MODELS)
 
     # If paired companion session is provided, dispatch to companion
     if session_id:
-        agent_info = device_manager.get_agent_for_session(session_id)
+        agent_info = device_manager.get_agent_for_session(session_id, user_id=current_user.user_id)
         if agent_info:
-            res = await device_manager.dispatch_action(session_id, "BROWSE_FOLDER", {}, timeout_sec=120)
+            res = await device_manager.dispatch_action(
+                session_id, "BROWSE_FOLDER", {}, timeout_sec=120, user_id=current_user.user_id
+            )
             if res.get("success"):
                 return {"path": res.get("result", {}).get("path", ""), "cancelled": False}
             return {"path": "", "cancelled": True, "error": res.get("error")}
@@ -1819,7 +1925,10 @@ async def ch_browse_folder(session_id: Optional[str] = None):
 
 
 @app.get("/api/code-healer/list-dirs")
-async def ch_list_dirs(path: str = ""):
+async def ch_list_dirs(
+    path: str = "",
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
     List local directories for the in-browser folder picker when native WinForms dialog
     is unavailable (e.g., background shell without GUI desktop). Blocked in cloud mode.
@@ -1895,7 +2004,10 @@ async def ch_list_dirs(path: str = ""):
 
 
 @app.post("/api/code-healer/scan")
-async def ch_scan(req: CHScanRequest):
+async def ch_scan(
+    req: CHScanRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Scan a project folder and return metadata + create an agent session (supports local or companion device)."""
     folder = req.folder.strip()
     if not folder:
@@ -1903,10 +2015,14 @@ async def ch_scan(req: CHScanRequest):
 
     # 1. Route to paired Windows laptop if online
     if req.session_id:
-        agent_info = device_manager.get_agent_for_session(req.session_id)
+        agent_info = device_manager.get_agent_for_session(req.session_id, user_id=current_user.user_id)
         if agent_info:
             res = await device_manager.dispatch_action(
-                req.session_id, "CODE_HEALER_SCAN", {"folder": folder}, timeout_sec=60
+                req.session_id,
+                "CODE_HEALER_SCAN",
+                {"folder": folder},
+                timeout_sec=60,
+                user_id=current_user.user_id,
             )
             if not res.get("success"):
                 raise HTTPException(status_code=400, detail=res.get("error", "Failed to scan folder on laptop."))
@@ -1923,6 +2039,7 @@ async def ch_scan(req: CHScanRequest):
             agent.is_remote = True
             agent.paired_session_id = req.session_id
             _ch_agents[remote_session_id] = agent
+            _ch_owners[remote_session_id] = current_user.user_id
 
             return {
                 "session_id": remote_session_id,
@@ -1962,6 +2079,7 @@ async def ch_scan(req: CHScanRequest):
     agent.is_remote = False
     agent.paired_session_id = req.session_id
     _ch_agents[session_id] = agent
+    _ch_owners[session_id] = current_user.user_id
 
     return {
         "session_id": session_id,
@@ -1975,7 +2093,10 @@ async def ch_scan(req: CHScanRequest):
 
 
 @app.post("/api/code-healer/run")
-async def ch_run(req: CHRunRequest):
+async def ch_run(
+    req: CHRunRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Run the project and stream output via SSE (supports paired companion and secured local execution)."""
     # Validate session authorization
     if not req.session_id or req.session_id not in _ch_agents:
@@ -1983,6 +2104,8 @@ async def ch_run(req: CHRunRequest):
             status_code=401,
             detail="Unauthorized or invalid session_id. Scan the project folder first to authorize execution."
         )
+    if req.session_id in _ch_owners:
+        _assert_owner(_ch_owners.get(req.session_id), current_user, "code healer session")
 
     agent = _ch_agents[req.session_id]
     cmd = (req.run_command or agent.run_command or "").strip()
@@ -1998,7 +2121,8 @@ async def ch_run(req: CHRunRequest):
                 agent.paired_session_id,
                 "CODE_HEALER_RUN",
                 {"folder": agent.folder_path, "run_command": cmd},
-                timeout_sec=120
+                timeout_sec=120,
+                user_id=current_user.user_id,
             )
             if not res.get("success"):
                 yield sse({"type": "error_found", "output": "", "error_text": res.get("error", "Local execution failed"), "message": "Failed to run project on companion device"})
@@ -2057,7 +2181,11 @@ async def ch_run(req: CHRunRequest):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-async def _read_original_file_for_diff(agent: ALOAAgent, fix_file: str) -> str:
+async def _read_original_file_for_diff(
+    agent: ALOAAgent,
+    fix_file: str,
+    user_id: Optional[str] = None,
+) -> str:
     """Safely read pre-patch file contents from paired companion or local workspace."""
     if getattr(agent, "is_remote", False) and getattr(agent, "paired_session_id", None):
         res = await device_manager.dispatch_action(
@@ -2065,6 +2193,7 @@ async def _read_original_file_for_diff(agent: ALOAAgent, fix_file: str) -> str:
             "CODE_HEALER_READ_FILE",
             {"folder": agent.folder_path, "file_path": fix_file},
             timeout_sec=15,
+            user_id=user_id,
         )
         if res.get("success"):
             return res.get("result", {}).get("content", "")
@@ -2082,11 +2211,16 @@ async def _read_original_file_for_diff(agent: ALOAAgent, fix_file: str) -> str:
 
 
 @app.post("/api/code-healer/fix")
-async def ch_fix(req: CHFixRequest):
+async def ch_fix(
+    req: CHFixRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Ask AI to fix the error, stream progress, return fix + diff."""
     agent = _ch_agents.get(req.session_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Session not found. Re-scan the project.")
+    if req.session_id in _ch_owners:
+        _assert_owner(_ch_owners.get(req.session_id), current_user, "code healer session")
 
     async def stream() -> AsyncGenerator[str, None]:
         loop = asyncio.get_event_loop()
@@ -2114,7 +2248,7 @@ Use the FIX_FILE and FIXED_CODE format."""
                 return
 
             # Read original file for diff (dispatched to companion if remote, traversal-checked if local)
-            original_code = await _read_original_file_for_diff(agent, fix_file)
+            original_code = await _read_original_file_for_diff(agent, fix_file, user_id=current_user.user_id)
             diff = _compute_diff(original_code, fixed_code, fix_file)
 
             # Extract explanation (text before FIX_FILE:)
@@ -2135,10 +2269,15 @@ Use the FIX_FILE and FIXED_CODE format."""
 
 
 @app.post("/api/code-healer/apply")
-async def ch_apply(req: CHApplyRequest):
+async def ch_apply(
+    req: CHApplyRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Apply the last AI fix to the file (dispatches to companion agent if remote or applies locally)."""
     if not req.session_id or req.session_id not in _ch_agents:
         raise HTTPException(status_code=401, detail="Unauthorized or invalid session_id.")
+    if req.session_id in _ch_owners:
+        _assert_owner(_ch_owners.get(req.session_id), current_user, "code healer session")
 
     agent = _ch_agents.get(req.session_id)
     if not agent.last_fix_file or not agent.last_fix_code:
@@ -2154,7 +2293,8 @@ async def ch_apply(req: CHApplyRequest):
                 "fix_file": agent.last_fix_file,
                 "fixed_code": agent.last_fix_code,
             },
-            timeout_sec=45
+            timeout_sec=45,
+            user_id=current_user.user_id,
         )
         if not res.get("success"):
             raise HTTPException(status_code=400, detail=res.get("error", "Failed to apply fix on companion device."))
@@ -2192,17 +2332,22 @@ async def ch_apply(req: CHApplyRequest):
 
 
 @app.post("/api/code-healer/chat")
-async def ch_chat(req: CHChatRequest):
+async def ch_chat(
+    req: CHChatRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Send a chat message to the AI agent about the project (auto-parses diff if fix proposed)."""
     agent = _ch_agents.get(req.session_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Session not found.")
+    if req.session_id in _ch_owners:
+        _assert_owner(_ch_owners.get(req.session_id), current_user, "code healer session")
 
     loop = asyncio.get_event_loop()
     reply = await loop.run_in_executor(None, agent.send_message, req.message, 'chat')
     fix_file, fixed_code = agent.parse_fix_from_response(reply or "")
     if fix_file and fixed_code:
-        original_code = await _read_original_file_for_diff(agent, fix_file)
+        original_code = await _read_original_file_for_diff(agent, fix_file, user_id=current_user.user_id)
         diff = _compute_diff(original_code, fixed_code, fix_file)
         explanation = (reply or "").split("FIX_FILE:")[0].strip()
         return {
@@ -2216,11 +2361,16 @@ async def ch_chat(req: CHChatRequest):
 
 
 @app.post("/api/code-healer/update-run-command")
-async def ch_update_run_command(req: CHRunCommandRequest):
+async def ch_update_run_command(
+    req: CHRunCommandRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Update the run command for an existing session."""
     agent = _ch_agents.get(req.session_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Session not found.")
+    if req.session_id in _ch_owners:
+        _assert_owner(_ch_owners.get(req.session_id), current_user, "code healer session")
     agent.run_command = req.run_command
     return {"success": True}
 
@@ -2255,37 +2405,46 @@ class ResumeRenderRequest(BaseModel):
 
 
 @app.get("/api/resume/profiles")
-async def resume_list_profiles():
-    """List all saved resume profiles."""
-    profiles = list_profiles()
+async def resume_list_profiles(current_user: AuthenticatedUser = Depends(get_current_user)):
+    """List saved resume profiles for the authenticated user."""
+    profiles = list_profiles(profiles_dir=_user_resume_dir(current_user))
     return {"profiles": profiles}
 
 
 @app.get("/api/resume/profile/{filename}")
-async def resume_load_profile(filename: str):
-    """Load a specific resume profile by filename."""
+async def resume_load_profile(
+    filename: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Load a specific resume profile by filename for the authenticated user."""
     if ".." in filename or "/" in filename or "\\" in filename:
         raise HTTPException(status_code=400, detail="Invalid profile filename: path traversal not allowed.")
-    profile = load_profile(filename)
+    profile = load_profile(filename, profiles_dir=_user_resume_dir(current_user))
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found.")
     return profile
 
 
 @app.post("/api/resume/save")
-async def resume_save_profile(req: ResumeSaveRequest):
-    """Save a resume profile to disk."""
+async def resume_save_profile(
+    req: ResumeSaveRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Save a resume profile into the authenticated user's isolated directory."""
     if req.filename and (".." in req.filename or "/" in req.filename or "\\" in req.filename):
         raise HTTPException(status_code=400, detail="Invalid profile filename: path traversal not allowed.")
     try:
-        path = save_profile(req.profile, req.filename)
+        path = save_profile(req.profile, req.filename, profiles_dir=_user_resume_dir(current_user))
         return {"success": True, "path": str(path), "filename": os.path.basename(str(path))}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/api/resume/brain-dump")
-async def resume_brain_dump(req: BrainDumpRequest):
+async def resume_brain_dump(
+    req: BrainDumpRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Extract a structured profile from raw text using AI."""
     loop = asyncio.get_event_loop()
     try:
@@ -2300,7 +2459,10 @@ async def resume_brain_dump(req: BrainDumpRequest):
 
 
 @app.post("/api/resume/summary")
-async def resume_generate_summary(req: SummaryGenRequest):
+async def resume_generate_summary(
+    req: SummaryGenRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Generate a professional summary for the profile."""
     loop = asyncio.get_event_loop()
     try:
@@ -2311,7 +2473,10 @@ async def resume_generate_summary(req: SummaryGenRequest):
 
 
 @app.post("/api/resume/star-bullet")
-async def resume_star_bullet(req: StarBulletRequest):
+async def resume_star_bullet(
+    req: StarBulletRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Rewrite a bullet point using the STAR method."""
     loop = asyncio.get_event_loop()
     try:
@@ -2322,7 +2487,10 @@ async def resume_star_bullet(req: StarBulletRequest):
 
 
 @app.post("/api/resume/ats-analyze")
-async def resume_ats_analyze(req: ATSAnalyzeRequest):
+async def resume_ats_analyze(
+    req: ATSAnalyzeRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Analyze a profile against a job description for ATS compatibility."""
     loop = asyncio.get_event_loop()
     try:
@@ -2338,7 +2506,10 @@ class ResumePdfImportRequest(BaseModel):
 
 
 @app.post("/api/resume/import-pdf")
-async def resume_import_pdf(req: ResumePdfImportRequest):
+async def resume_import_pdf(
+    req: ResumePdfImportRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Extract text from an uploaded LinkedIn/resume PDF and structure it with AI."""
     import base64
     try:
@@ -2380,14 +2551,20 @@ async def resume_import_pdf(req: ResumePdfImportRequest):
 
 
 @app.post("/api/resume/render")
-async def resume_render(req: ResumeRenderRequest):
+async def resume_render(
+    req: ResumeRenderRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Render a resume profile as HTML using the specified template."""
     html = generate_resume_html(req.profile, req.template_name)
     return {"html": html, "template": req.template_name}
 
 
 @app.post("/api/resume/export-pdf")
-async def resume_export_pdf(req: ResumeRenderRequest):
+async def resume_export_pdf(
+    req: ResumeRenderRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Render resume HTML and attempt server-side PDF conversion via weasyprint/pdfkit."""
     import shutil as _shutil
     loop = asyncio.get_event_loop()
@@ -2422,6 +2599,7 @@ from features.feature_10.core import (
     extract_watchlist_from_resume as radar_extract_watchlist_from_resume,
     explain_radar_item as radar_explain_radar_item,
     DEFAULT_WATCHLIST as RADAR_DEFAULT_WATCHLIST,
+    CACHE_DIR as RADAR_CACHE_DIR,
     WATCHLIST_PATH as RADAR_WATCHLIST_PATH,
 )
 
@@ -2459,18 +2637,26 @@ class RadarAskRequest(BaseModel):
     watchlist: Optional[RadarWatchlistPayload] = None
 
 
-def _get_current_radar_watchlist() -> dict:
-    loaded = radar_load_watchlist()
+def _user_radar_paths(user: AuthenticatedUser) -> tuple[str, str]:
+    """Return isolated Radar watchlist path and brief cache directory for a verified user."""
+    user_dir = os.path.join(RADAR_CACHE_DIR, "users", safe_user_namespace(user.user_id))
+    os.makedirs(user_dir, exist_ok=True)
+    return os.path.join(user_dir, "watchlist.json"), user_dir
+
+
+def _get_current_radar_watchlist(watchlist_path: Optional[str] = None) -> dict:
+    loaded = radar_load_watchlist(watchlist_path=watchlist_path)
     if loaded is not None:
         return loaded
     return radar_normalize_watchlist(RADAR_DEFAULT_WATCHLIST)
 
 
 @app.get("/api/radar/watchlist")
-async def get_radar_watchlist():
+async def get_radar_watchlist(current_user: AuthenticatedUser = Depends(get_current_user)):
     """Return saved ALOA Radar developer watchlist, resume status, and today's cache state."""
-    wl = _get_current_radar_watchlist()
-    cached = radar_load_cache()
+    wl_path, cache_dir = _user_radar_paths(current_user)
+    wl = _get_current_radar_watchlist(wl_path)
+    cached = radar_load_cache(cache_dir=cache_dir)
     fp = radar_watchlist_fingerprint(wl)
     cache_fresh = bool(cached and (cached.get("watchlist_hash") is None or cached.get("watchlist_hash") == fp))
     return {
@@ -2484,26 +2670,41 @@ async def get_radar_watchlist():
 
 @app.put("/api/radar/watchlist")
 @app.post("/api/radar/watchlist")
-async def update_radar_watchlist(req: RadarWatchlistPayload):
-    """Persist personalized ALOA Radar watchlist and optional resume text."""
-    saved = radar_save_watchlist(req.model_dump())
+async def update_radar_watchlist(
+    req: RadarWatchlistPayload,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Persist personalized ALOA Radar watchlist and optional resume text for the current user."""
+    wl_path, _ = _user_radar_paths(current_user)
+    saved = radar_save_watchlist(req.model_dump(), watchlist_path=wl_path)
     return {"success": True, "watchlist": saved}
 
 
 @app.post("/api/radar/extract-from-resume")
-async def radar_extract_from_resume(req: RadarResumeExtractRequest):
+async def radar_extract_from_resume(
+    req: RadarResumeExtractRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Extract tech stack, role, field keywords, and tracked packages from a PDF, pasted resume, or Feature 9 profile."""
     import base64
     loop = asyncio.get_event_loop()
     resume_text = ""
-    seeded_existing = _get_current_radar_watchlist()
+    wl_path, _ = _user_radar_paths(current_user)
+    seeded_existing = _get_current_radar_watchlist(wl_path)
 
     if req.profile_filename:
         try:
-            prof = await loop.run_in_executor(None, load_profile, req.profile_filename)
+            prof = await loop.run_in_executor(
+                None,
+                load_profile,
+                req.profile_filename,
+                _user_resume_dir(current_user),
+            )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Selected Resume Engine profile was not found.")
+        if prof is None:
             raise HTTPException(status_code=404, detail="Selected Resume Engine profile was not found.")
         resume_text = radar_profile_to_resume_text(prof)
         p_info = prof.get("personal") or {}
@@ -2559,7 +2760,7 @@ async def radar_extract_from_resume(req: RadarResumeExtractRequest):
     field_summary = extracted.pop("field_summary", "")
     clean_wl = radar_normalize_watchlist(extracted)
     if req.auto_save:
-        clean_wl = radar_save_watchlist(clean_wl)
+        clean_wl = radar_save_watchlist(clean_wl, watchlist_path=wl_path)
 
     return {
         "success": True,
@@ -2570,38 +2771,54 @@ async def radar_extract_from_resume(req: RadarResumeExtractRequest):
 
 
 @app.get("/api/radar/brief")
-async def get_radar_brief(force_refresh: bool = False):
+async def get_radar_brief(
+    force_refresh: bool = False,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Return tech trend intelligence brief from HN, Dev.to, GitHub, Google News, PyPI, npm, and AI."""
     loop = asyncio.get_event_loop()
-    watchlist = _get_current_radar_watchlist()
-    brief = await loop.run_in_executor(None, radar_build_brief, watchlist, force_refresh)
+    wl_path, cache_dir = _user_radar_paths(current_user)
+    watchlist = _get_current_radar_watchlist(wl_path)
+    brief = await loop.run_in_executor(None, radar_build_brief, watchlist, force_refresh, cache_dir)
     return brief or {"error": True, "message": "Could not build radar brief."}
 
 
 @app.post("/api/radar/brief")
-async def post_radar_brief(req: Optional[RadarBriefRequest] = None):
+async def post_radar_brief(
+    req: Optional[RadarBriefRequest] = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Save optional watchlist overrides and generate/return personalized ALOA Radar intelligence brief."""
     loop = asyncio.get_event_loop()
+    wl_path, cache_dir = _user_radar_paths(current_user)
     if req and req.watchlist is not None:
         wl_dict = req.watchlist.model_dump()
-        watchlist = radar_save_watchlist(wl_dict) if req.save_watchlist else radar_normalize_watchlist(wl_dict)
+        watchlist = (
+            radar_save_watchlist(wl_dict, watchlist_path=wl_path)
+            if req.save_watchlist
+            else radar_normalize_watchlist(wl_dict)
+        )
     else:
-        watchlist = _get_current_radar_watchlist()
+        watchlist = _get_current_radar_watchlist(wl_path)
 
     force = req.force_refresh if req else False
-    brief = await loop.run_in_executor(None, radar_build_brief, watchlist, force)
+    brief = await loop.run_in_executor(None, radar_build_brief, watchlist, force, cache_dir)
     if not brief:
         raise HTTPException(status_code=502, detail="Could not build radar intelligence brief.")
     return {"brief": brief, "watchlist": watchlist}
 
 
 @app.post("/api/radar/ask")
-async def radar_ask_item(req: RadarAskRequest):
+async def radar_ask_item(
+    req: RadarAskRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Explain why a specific headline, repo, or release matters for the user's stack and field."""
     title = (req.title or "").strip()
     if len(title) < 3:
         raise HTTPException(status_code=400, detail="Headline or package title is required.")
-    wl = radar_normalize_watchlist(req.watchlist.model_dump()) if req.watchlist else _get_current_radar_watchlist()
+    wl_path, _ = _user_radar_paths(current_user)
+    wl = radar_normalize_watchlist(req.watchlist.model_dump()) if req.watchlist else _get_current_radar_watchlist(wl_path)
     loop = asyncio.get_event_loop()
     explanation = await loop.run_in_executor(
         None,
@@ -2648,15 +2865,18 @@ class ExamPilotSolveScreenRequest(BaseModel):
 
 
 @app.post("/api/exam-pilot/start")
-async def exam_pilot_start(req: ExamPilotStartRequest):
+async def exam_pilot_start(
+    req: ExamPilotStartRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Start Exam Pilot auto-tick & auto-next loop (paired companion or local Windows)."""
-    if req.session_id and device_manager.get_agent_for_session(req.session_id):
+    if req.session_id and device_manager.get_agent_for_session(req.session_id, user_id=current_user.user_id):
         res = await device_manager.dispatch_action(req.session_id, "EXAM_PILOT_START", {
             "countdown_sec": req.countdown_sec,
             "step_delay_sec": req.step_delay_sec,
             "auto_click": req.auto_click,
             "auto_next": req.auto_next,
-        }, timeout_sec=60)
+        }, timeout_sec=60, user_id=current_user.user_id)
         if res.get("success"):
             return res.get("result", {})
         raise HTTPException(status_code=400, detail=res.get("error", "Failed to start Exam Pilot on laptop."))
@@ -2681,11 +2901,16 @@ async def exam_pilot_start(req: ExamPilotStartRequest):
 
 
 @app.post("/api/exam-pilot/stop")
-async def exam_pilot_stop(req: Optional[ExamPilotSessionRequest] = None):
+async def exam_pilot_stop(
+    req: Optional[ExamPilotSessionRequest] = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Stop Exam Pilot autopilot loop."""
     sid = req.session_id if req else None
-    if sid and device_manager.get_agent_for_session(sid):
-        res = await device_manager.dispatch_action(sid, "EXAM_PILOT_STOP", {}, timeout_sec=15)
+    if sid and device_manager.get_agent_for_session(sid, user_id=current_user.user_id):
+        res = await device_manager.dispatch_action(
+            sid, "EXAM_PILOT_STOP", {}, timeout_sec=15, user_id=current_user.user_id
+        )
         if res.get("success"):
             return res.get("result", {})
         raise HTTPException(status_code=400, detail=res.get("error", "Failed to stop Exam Pilot."))
@@ -2697,10 +2922,15 @@ async def exam_pilot_stop(req: Optional[ExamPilotSessionRequest] = None):
 
 
 @app.get("/api/exam-pilot/status")
-async def exam_pilot_status(session_id: Optional[str] = None):
+async def exam_pilot_status(
+    session_id: Optional[str] = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Fetch live Exam Pilot loop status, solved count, latest answer, and activity logs."""
-    if session_id and device_manager.get_agent_for_session(session_id):
-        res = await device_manager.dispatch_action(session_id, "EXAM_PILOT_STATUS", {}, timeout_sec=10)
+    if session_id and device_manager.get_agent_for_session(session_id, user_id=current_user.user_id):
+        res = await device_manager.dispatch_action(
+            session_id, "EXAM_PILOT_STATUS", {}, timeout_sec=10, user_id=current_user.user_id
+        )
         if res.get("success"):
             return {**res.get("result", {}), "is_remote_agent": True}
         return {"success": False, "error": res.get("error", "Status unavailable"), "is_remote_agent": True}
@@ -2725,15 +2955,20 @@ async def exam_pilot_status(session_id: Optional[str] = None):
 
 
 @app.post("/api/exam-pilot/solve-once")
-async def exam_pilot_solve_once(req: Optional[ExamPilotSolveOnceRequest] = None):
+async def exam_pilot_solve_once(
+    req: Optional[ExamPilotSolveOnceRequest] = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Run one capture -> OCR -> AI solve pass (with optional tick/next)."""
     sid = req.session_id if req else None
     payload = {
         "auto_click": req.auto_click if req else False,
         "auto_next": req.auto_next if req else False,
     }
-    if sid and device_manager.get_agent_for_session(sid):
-        res = await device_manager.dispatch_action(sid, "EXAM_PILOT_SOLVE_ONCE", payload, timeout_sec=30)
+    if sid and device_manager.get_agent_for_session(sid, user_id=current_user.user_id):
+        res = await device_manager.dispatch_action(
+            sid, "EXAM_PILOT_SOLVE_ONCE", payload, timeout_sec=30, user_id=current_user.user_id
+        )
         if res.get("success"):
             return res.get("result", {})
         raise HTTPException(status_code=400, detail=res.get("error", "Solve failed on companion agent."))
@@ -2746,7 +2981,10 @@ async def exam_pilot_solve_once(req: Optional[ExamPilotSolveOnceRequest] = None)
 
 
 @app.post("/api/exam-pilot/solve-text")
-async def exam_pilot_solve_text(req: ExamPilotTextRequest):
+async def exam_pilot_solve_text(
+    req: ExamPilotTextRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Direct text/OCR MCQ solver endpoint via Feature 5 AI router."""
     txt = (req.text or "").strip()
     if len(txt) < 5:
@@ -2982,16 +3220,20 @@ def _build_deploy_detect_payload(folder_abs: str, workspace_id: str = "", source
     }
 
 
+_deploy_ws_owners: dict[str, str] = {}
+
+
 async def _materialize_deploy_source(
     folder_path: str = "",
     workspace_id: str = "",
     github_repo_url: str = "",
     github_pat: str = "",
     session_id: str = "",
+    owner_user: Optional[AuthenticatedUser] = None,
 ) -> tuple[str, str, str]:
     """
     Resolve deployable folder across all supported modes:
-      1. Uploaded/managed `workspace_id` -> safe server temp dir
+      1. Uploaded/managed `workspace_id` -> safe server temp dir owned by caller
       2. Paired Companion `session_id` + `folder_path` -> bundles laptop files via WS into temp dir
       3. Validated `github_repo_url` -> shallow-clones repo into temp dir
       4. Local desktop `folder_path` -> blocked with 403 in cloud mode!
@@ -3000,17 +3242,21 @@ async def _materialize_deploy_source(
     loop = asyncio.get_event_loop()
 
     if workspace_id:
+        if owner_user and workspace_id in _deploy_ws_owners:
+            _assert_owner(_deploy_ws_owners.get(workspace_id), owner_user, "deploy workspace")
         return _find_workspace_project_dir(workspace_id), workspace_id, "workspace"
 
     clean_folder = (folder_path or "").strip()
     if clean_folder and session_id:
-        agent_info = device_manager.get_agent_for_session(session_id)
+        uid = owner_user.user_id if owner_user else None
+        agent_info = device_manager.get_agent_for_session(session_id, user_id=uid)
         if agent_info:
             res = await device_manager.dispatch_action(
                 session_id,
                 "AUTO_DEPLOY_SCAN",
                 {"folder": clean_folder, "bundle_files": True},
                 timeout_sec=60,
+                user_id=uid,
             )
             if not res.get("success"):
                 raise HTTPException(status_code=400, detail=res.get("error", "Failed reading folder from Companion laptop."))
@@ -3019,6 +3265,8 @@ async def _materialize_deploy_source(
             ws_id, root_real = await loop.run_in_executor(
                 None, _write_bundled_files_to_workspace, data.get("files", []), proj_name
             )
+            if owner_user:
+                _deploy_ws_owners[ws_id] = owner_user.user_id
             return root_real, ws_id, "companion"
 
     clean_repo = (github_repo_url or "").strip()
@@ -3035,6 +3283,8 @@ async def _materialize_deploy_source(
         ok, msg = await loop.run_in_executor(None, clone_github_repo_to_workspace, clean_repo, github_pat, dest_dir)
         if not ok:
             raise HTTPException(status_code=400, detail=f"Could not clone repository: {msg}")
+        if owner_user:
+            _deploy_ws_owners[ws_id] = owner_user.user_id
         return os.path.realpath(dest_dir), ws_id, "github"
 
     if not clean_folder:
@@ -3144,7 +3394,10 @@ def _sse_event(data: dict) -> str:
 
 
 @app.post("/api/auto-deployer/validate-tokens")
-async def auto_deploy_validate_tokens(req: AutoDeployTokenCheckRequest):
+async def auto_deploy_validate_tokens(
+    req: AutoDeployTokenCheckRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Verify provided GitHub, Render, and Vercel tokens against their REST APIs."""
     loop = asyncio.get_event_loop()
     tasks = {}
@@ -3164,21 +3417,31 @@ async def auto_deploy_validate_tokens(req: AutoDeployTokenCheckRequest):
 
 
 @app.post("/api/auto-deployer/upload-workspace")
-async def auto_deploy_upload_workspace(req: AutoDeployUploadRequest):
-    """Receive browser-selected project files into a temp workspace and return detection metadata."""
+async def auto_deploy_upload_workspace(
+    req: AutoDeployUploadRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Receive browser-selected project files into a temp workspace owned by the current user."""
     if not req.files:
         raise HTTPException(status_code=400, detail="No project files uploaded.")
     loop = asyncio.get_event_loop()
     ws_id, root_real = await loop.run_in_executor(
         None, _write_bundled_files_to_workspace, req.files, req.project_name
     )
+    _deploy_ws_owners[ws_id] = current_user.user_id
     return await loop.run_in_executor(None, _build_deploy_detect_payload, root_real, ws_id, "upload")
 
 
 @app.delete("/api/auto-deployer/workspace/{workspace_id}")
-async def auto_deploy_delete_workspace(workspace_id: str):
-    """Delete an uploaded/cloned Auto-Deployer temp workspace."""
+async def auto_deploy_delete_workspace(
+    workspace_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Delete an uploaded/cloned Auto-Deployer temp workspace owned by the caller."""
     import shutil as _shutil
+    if workspace_id in _deploy_ws_owners:
+        _assert_owner(_deploy_ws_owners.get(workspace_id), current_user, "deploy workspace")
+        _deploy_ws_owners.pop(workspace_id, None)
     ws_dir = _get_deploy_workspace_dir(workspace_id)
     if os.path.isdir(ws_dir):
         def _rm_ro(func, p, _):
@@ -3190,7 +3453,10 @@ async def auto_deploy_delete_workspace(workspace_id: str):
 
 
 @app.post("/api/auto-deployer/detect")
-async def auto_deploy_detect(req: AutoDeployDetectRequest):
+async def auto_deploy_detect(
+    req: AutoDeployDetectRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
     Analyze any project source (uploaded workspace, Companion folder, GitHub URL, or local path)
     and return detected stack + safe env keys + frontend URL wiring targets.
@@ -3201,13 +3467,17 @@ async def auto_deploy_detect(req: AutoDeployDetectRequest):
         github_repo_url=req.github_repo_url,
         github_pat=req.github_pat,
         session_id=req.session_id,
+        owner_user=current_user,
     )
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(None, _build_deploy_detect_payload, abs_path, ws_id, src_kind)
 
 
 @app.post("/api/auto-deployer/preview-wiring")
-async def auto_deploy_preview_wiring(req: AutoDeployWiringPreviewRequest):
+async def auto_deploy_preview_wiring(
+    req: AutoDeployWiringPreviewRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Preview which frontend env file and localhost URLs will receive the live Render backend URL."""
     abs_path, ws_id, _ = await _materialize_deploy_source(
         folder_path=req.folder_path,
@@ -3215,6 +3485,7 @@ async def auto_deploy_preview_wiring(req: AutoDeployWiringPreviewRequest):
         github_repo_url=req.github_repo_url,
         github_pat=req.github_pat,
         session_id=req.session_id,
+        owner_user=current_user,
     )
     loop = asyncio.get_event_loop()
     plan = await loop.run_in_executor(None, detect_deployment_plan, abs_path)
@@ -3294,7 +3565,10 @@ async def _poll_vercel_step(token: str, deploy_id: str, step_idx: int, fallback_
 
 
 @app.post("/api/auto-deployer/deploy")
-async def auto_deploy_stream(req: AutoDeployRequest):
+async def auto_deploy_stream(
+    req: AutoDeployRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
     Unified SSE streaming deploy for Frontend (Vercel), Backend (Render), or Monorepo.
     Supports uploaded workspace, Companion laptop folder, GitHub URL, or local path.
@@ -3305,6 +3579,7 @@ async def auto_deploy_stream(req: AutoDeployRequest):
         github_repo_url=req.github_repo_url,
         github_pat=req.github_pat,
         session_id=req.session_id,
+        owner_user=current_user,
     )
 
     async def stream() -> AsyncGenerator[str, None]:
@@ -3464,7 +3739,10 @@ async def auto_deploy_stream(req: AutoDeployRequest):
 
 
 @app.post("/api/auto-deployer/deploy-fullstack")
-async def auto_deploy_fullstack(req: AutoDeployFullstackRequest):
+async def auto_deploy_fullstack(
+    req: AutoDeployFullstackRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
     Full-Stack Sequence 3 SSE Pipeline:
       Supports BOTH separated Backend+Frontend projects AND monorepo subfolders.
@@ -3485,6 +3763,7 @@ async def auto_deploy_fullstack(req: AutoDeployFullstackRequest):
             github_repo_url=req.backend_github_url,
             github_pat=req.github_pat,
             session_id=req.session_id,
+            owner_user=current_user,
         )
         fe_abs, fe_ws, _ = await _materialize_deploy_source(
             folder_path=req.frontend_folder_path,
@@ -3492,6 +3771,7 @@ async def auto_deploy_fullstack(req: AutoDeployFullstackRequest):
             github_repo_url=req.frontend_github_url,
             github_pat=req.github_pat,
             session_id=req.session_id,
+            owner_user=current_user,
         )
         mono_abs = ""
     else:
@@ -3501,6 +3781,7 @@ async def auto_deploy_fullstack(req: AutoDeployFullstackRequest):
             github_repo_url=req.github_repo_url,
             github_pat=req.github_pat,
             session_id=req.session_id,
+            owner_user=current_user,
         )
         be_abs, fe_abs, be_ws, fe_ws = mono_abs, mono_abs, mono_ws, mono_ws
 

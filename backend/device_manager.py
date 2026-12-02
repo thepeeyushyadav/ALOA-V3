@@ -32,6 +32,8 @@ class DeviceManager:
         self.pairing_codes: Dict[str, dict] = {}
         # session_id -> agent_id
         self.session_bindings: Dict[str, str] = {}
+        # session_id -> authenticated owner user_id (isolates paired laptops across users)
+        self.session_owners: Dict[str, str] = {}
         # session_id -> [attempt_timestamps] (rate limiting)
         self.pairing_attempts: Dict[str, list] = {}
         # request_id -> asyncio.Future
@@ -117,9 +119,9 @@ class DeviceManager:
         self.pairing_attempts[session_id].append(now)
         return True
 
-    async def pair_session(self, session_id: str, code: str) -> dict:
+    async def pair_session(self, session_id: str, code: str, user_id: Optional[str] = None) -> dict:
         """
-        Validate pairing code and bind browser session_id to target agent.
+        Validate pairing code and bind browser session_id to target agent and owning user.
         """
         if not session_id or not code:
             return {"success": False, "error": "Session ID and pairing code are required."}
@@ -130,6 +132,10 @@ class DeviceManager:
             return {"success": False, "error": "Too many pairing attempts. Please wait 1 minute."}
 
         async with self._lock:
+            existing_owner = self.session_owners.get(session_id)
+            if existing_owner and user_id and existing_owner != user_id:
+                return {"success": False, "error": "Forbidden: session ID is bound to another account."}
+
             self._cleanup_expired_codes()
 
             data = self.pairing_codes.get(clean_code)
@@ -144,8 +150,10 @@ class DeviceManager:
             # Burn code immediately (one-time use)
             del self.pairing_codes[clean_code]
 
-            # Bind session
+            # Bind session & owning authenticated user
             self.session_bindings[session_id] = agent_id
+            if user_id:
+                self.session_owners[session_id] = user_id
             self.agent_metadata[agent_id]["paired_sessions"].add(session_id)
 
             meta = self.agent_metadata[agent_id]
@@ -159,9 +167,12 @@ class DeviceManager:
                 "version": meta["version"]
             }
 
-    def get_agent_for_session(self, session_id: str) -> Optional[dict]:
-        """Check if a session is paired and return agent info if online."""
+    def get_agent_for_session(self, session_id: str, user_id: Optional[str] = None) -> Optional[dict]:
+        """Check if a session is paired and return agent info if online and owned by caller."""
         if not session_id:
+            return None
+        owner = self.session_owners.get(session_id)
+        if owner is not None and owner != user_id:
             return None
         agent_id = self.session_bindings.get(session_id)
         if not agent_id or agent_id not in self.active_agents:
@@ -174,11 +185,25 @@ class DeviceManager:
             "online": True
         }
 
-    async def dispatch_action(self, session_id: str, action: str, payload: dict, timeout_sec: int = 45) -> dict:
+    async def dispatch_action(
+        self,
+        session_id: str,
+        action: str,
+        payload: dict,
+        timeout_sec: int = 45,
+        user_id: Optional[str] = None,
+    ) -> dict:
         """
         Send an action to the agent paired with this session and wait for result.
-        Actions include: APP_INSTALL, APP_LAUNCH, SYSTEM_METRICS, CLEANUP, KILL_PROCESS, CODE_SCAN, etc.
+        Enforces user ownership isolation when the session was bound by an authenticated user.
         """
+        owner = self.session_owners.get(session_id)
+        if owner is not None and owner != user_id:
+            return {
+                "success": False,
+                "error": "Forbidden: device session belongs to a different user."
+            }
+
         agent_id = self.session_bindings.get(session_id)
         if not agent_id or agent_id not in self.active_agents:
             return {

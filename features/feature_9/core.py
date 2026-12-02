@@ -98,9 +98,11 @@ def create_empty_profile():
 # PROFILE I/O
 # ══════════════════════════════════════════════════════════
 
-def save_profile(profile, filename=None):
+def save_profile(profile, filename=None, profiles_dir=None):
     """Save profile to JSON file safely without path traversal. Returns the file path."""
     ensure_dirs()
+    base_dir = profiles_dir or PROFILES_DIR
+    os.makedirs(base_dir, exist_ok=True)
     if filename:
         if ".." in filename or "/" in filename or "\\" in filename:
             raise ValueError("Invalid filename: Path traversal detected")
@@ -118,8 +120,8 @@ def save_profile(profile, filename=None):
     if not filename.endswith(".json"):
         filename += ".json"
 
-    resolved_path = os.path.abspath(os.path.join(PROFILES_DIR, filename))
-    canonical_root = os.path.realpath(os.path.abspath(PROFILES_DIR))
+    resolved_path = os.path.abspath(os.path.join(base_dir, filename))
+    canonical_root = os.path.realpath(os.path.abspath(base_dir))
     canonical_target = os.path.realpath(resolved_path)
     try:
         if os.path.commonpath([canonical_root, canonical_target]) != canonical_root:
@@ -132,7 +134,7 @@ def save_profile(profile, filename=None):
     return canonical_target
 
 
-def load_profile(filename):
+def load_profile(filename, profiles_dir=None):
     """Load profile from JSON file safely without path traversal."""
     if not filename:
         return None
@@ -143,8 +145,9 @@ def load_profile(filename):
     if not clean_name.endswith(".json"):
         clean_name += ".json"
 
-    resolved_path = os.path.abspath(os.path.join(PROFILES_DIR, clean_name))
-    canonical_root = os.path.realpath(os.path.abspath(PROFILES_DIR))
+    base_dir = profiles_dir or PROFILES_DIR
+    resolved_path = os.path.abspath(os.path.join(base_dir, clean_name))
+    canonical_root = os.path.realpath(os.path.abspath(base_dir))
     canonical_target = os.path.realpath(resolved_path)
     try:
         if os.path.commonpath([canonical_root, canonical_target]) != canonical_root:
@@ -158,10 +161,12 @@ def load_profile(filename):
         return json.load(f)
 
 
-def list_profiles():
-    """List all saved profile filenames."""
+def list_profiles(profiles_dir=None):
+    """List all saved profile filenames inside the selected directory."""
     ensure_dirs()
-    return [f for f in os.listdir(PROFILES_DIR) if f.endswith('.json')]
+    base_dir = profiles_dir or PROFILES_DIR
+    os.makedirs(base_dir, exist_ok=True)
+    return [f for f in os.listdir(base_dir) if f.endswith('.json')]
 
 
 def get_profile_status(profile):

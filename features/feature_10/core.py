@@ -163,10 +163,11 @@ def watchlist_fingerprint(watchlist):
 #  WATCHLIST
 # ──────────────────────────────────────────────────────────
 
-def load_watchlist():
-    if os.path.exists(WATCHLIST_PATH):
+def load_watchlist(watchlist_path=None):
+    target = watchlist_path or WATCHLIST_PATH
+    if os.path.exists(target):
         try:
-            with open(WATCHLIST_PATH, "r", encoding="utf-8") as f:
+            with open(target, "r", encoding="utf-8") as f:
                 data = json.load(f)
             return normalize_watchlist(data)
         except Exception:
@@ -174,9 +175,13 @@ def load_watchlist():
     return None
 
 
-def save_watchlist(data):
+def save_watchlist(data, watchlist_path=None):
+    target = watchlist_path or WATCHLIST_PATH
+    parent = os.path.dirname(os.path.abspath(target))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     clean = normalize_watchlist(data)
-    with open(WATCHLIST_PATH, "w", encoding="utf-8") as f:
+    with open(target, "w", encoding="utf-8") as f:
         json.dump(clean, f, indent=2, ensure_ascii=False)
     return clean
 
@@ -185,13 +190,14 @@ def save_watchlist(data):
 #  CACHE  (one file per calendar day)
 # ──────────────────────────────────────────────────────────
 
-def _cache_path():
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    return os.path.join(CACHE_DIR, f"brief_{date.today().strftime('%Y%m%d')}.json")
+def _cache_path(cache_dir=None):
+    target_dir = cache_dir or CACHE_DIR
+    os.makedirs(target_dir, exist_ok=True)
+    return os.path.join(target_dir, f"brief_{date.today().strftime('%Y%m%d')}.json")
 
 
-def load_cache():
-    p = _cache_path()
+def load_cache(cache_dir=None):
+    p = _cache_path(cache_dir)
     if os.path.exists(p):
         try:
             with open(p, "r", encoding="utf-8") as f:
@@ -201,9 +207,9 @@ def load_cache():
     return None
 
 
-def save_cache(data):
+def save_cache(data, cache_dir=None):
     data["cached_at"] = datetime.now().isoformat()
-    with open(_cache_path(), "w", encoding="utf-8") as f:
+    with open(_cache_path(cache_dir), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
 
@@ -918,7 +924,7 @@ ABSOLUTE RULES:
 #  MAIN BUILD FUNCTION
 # ──────────────────────────────────────────────────────────
 
-def build_brief(watchlist, force_refresh=False):
+def build_brief(watchlist, force_refresh=False, cache_dir=None):
     """
     Build the full Radar brief concurrently across all live sources.
     Uses today's cache unless force_refresh=True or watchlist changed.
@@ -927,7 +933,7 @@ def build_brief(watchlist, force_refresh=False):
     fp = watchlist_fingerprint(wl)
 
     if not force_refresh:
-        cached = load_cache()
+        cached = load_cache(cache_dir=cache_dir)
         if cached and (cached.get("watchlist_hash") is None or cached.get("watchlist_hash") == fp):
             cached["from_cache"] = True
             return cached
@@ -972,5 +978,5 @@ def build_brief(watchlist, force_refresh=False):
         }
 
     brief["report"] = ai_generate_report(wl, brief)
-    save_cache(brief)
+    save_cache(brief, cache_dir=cache_dir)
     return brief
