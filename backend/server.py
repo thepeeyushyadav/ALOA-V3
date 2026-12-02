@@ -24,6 +24,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
 from backend.device_manager import device_manager
+from aloa_agent.actions import (
+    WINGET_KNOWN_IDS,
+    run_winget_action,
+    handle_exam_pilot_start,
+    handle_exam_pilot_stop,
+    handle_exam_pilot_status,
+    handle_exam_pilot_solve_once,
+)
 
 # â”€â”€ Path setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,6 +39,12 @@ sys.path.insert(0, PROJECT_ROOT)
 
 from dotenv import load_dotenv
 load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
+
+from features.ai_router import (
+    GEMINI_MODELS as _ROUTER_GEMINI_MODELS,
+    call_feature as _router_call_feature,
+    call_gemini_contents as _router_call_gemini_contents,
+)
 
 # â”€â”€ Import EXISTING feature functions (zero changes to any core.py) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 from features.feature_1.core import (
@@ -80,7 +94,7 @@ from features.feature_9.core import (
 )
 
 import features.feature_9.core as _f9_core
-_f9_core.GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
+_f9_core.GEMINI_MODELS = list(_ROUTER_GEMINI_MODELS)
 
 # â”€â”€ App â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 app = FastAPI(title="ALOA Agent API", version="3.0.0")
@@ -204,27 +218,34 @@ class ExecuteRequest(BaseModel):
     command: str         # raw command â€” NEVER shown to user, used internally
     session_id: Optional[str] = None
     app_id: Optional[str] = None
+    source: Optional[str] = None
 
 
 # â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def parse_command(raw: str, user_input: str) -> dict:
     """
     Turn raw PowerShell/winget command into user-friendly structured data.
-    The 'command' field is kept for internal execution only â€” never shown in UI.
+    The 'command' field is kept for internal execution only - never shown in UI.
     """
     cmd = raw.strip().replace("```bash","").replace("```powershell","").replace("```","").strip()
+    if "\n" in cmd:
+        for ln in cmd.splitlines():
+            s = ln.strip().strip("`")
+            if s.lower().startswith(("start ", "winget install", "winget uninstall", "taskkill ")):
+                cmd = s
+                break
 
-    action, action_label, emoji, app_name, steps = "unknown", "Run", "âš¡", user_input.strip(), []
+    action, action_label, emoji, app_name, steps = "unknown", "Run", "\u26a1", user_input.strip(), []
 
     if cmd.lower().startswith("start "):
-        action, action_label, emoji = "open", "Open", "ðŸš€"
+        action, action_label, emoji = "open", "Open", "\U0001f680"
         app_name = cmd[6:].strip().strip('"').replace(":", "")
         steps = [
             {"message": f"Opening {app_name}", "detail": "Launching the app for you"},
         ]
 
     elif "winget install" in cmd.lower():
-        action, action_label, emoji = "install", "Install", "ðŸ“¦"
+        action, action_label, emoji = "install", "Install", "\U0001f4e6"
         app_name = extract_app_name_from_winget(cmd) or app_name
         steps = [
             {"message": "Downloading from official source", "detail": "Secure, verified package"},
@@ -233,7 +254,7 @@ def parse_command(raw: str, user_input: str) -> dict:
         ]
 
     elif "winget uninstall" in cmd.lower():
-        action, action_label, emoji = "uninstall", "Remove", "ðŸ—‘ï¸"
+        action, action_label, emoji = "uninstall", "Remove", "\U0001f5d1\ufe0f"
         m = re.search(r'winget\s+uninstall\s+"([^"]+)"', cmd, re.IGNORECASE)
         if m: app_name = m.group(1)
         steps = [
@@ -242,15 +263,59 @@ def parse_command(raw: str, user_input: str) -> dict:
         ]
 
     elif "taskkill" in cmd.lower():
-        action, action_label, emoji = "close", "Close", "âœ•"
+        action, action_label, emoji = "close", "Close", "\u2715"
         m = re.search(r'/IM\s+([^\s]+\.exe)', cmd, re.IGNORECASE)
         if m: app_name = m.group(1).replace(".exe","").capitalize()
         steps = [
             {"message": f"Closing {app_name}", "detail": "Stopping safely"},
         ]
 
+    if action == "unknown":
+        low_in = user_input.lower()
+        cleaned_app = re.sub(
+            r"\b(please|can you|install|download|open|launch|start|close|kill|uninstall|remove|karo|kar do|band|kholo|app)\b",
+            " ",
+            user_input,
+            flags=re.IGNORECASE,
+        )
+        cleaned_app = " ".join(cleaned_app.split()).strip() or user_input.strip()
+        if any(w in low_in for w in ("install", "download")):
+            action, action_label, emoji, app_name = "install", "Install", "\U0001f4e6", cleaned_app
+            cmd = f'winget install "{app_name}" -e --silent --accept-package-agreements --accept-source-agreements'
+            steps = [
+                {"message": "Downloading from official source", "detail": "Secure, verified package"},
+                {"message": "Installing silently",              "detail": "No extra popups from the installer"},
+                {"message": f"Launching {app_name}",           "detail": "Opens automatically when done"},
+            ]
+        elif any(w in low_in for w in ("uninstall", "remove")):
+            action, action_label, emoji, app_name = "uninstall", "Remove", "\U0001f5d1\ufe0f", cleaned_app
+            cmd = f'winget uninstall "{app_name}" --silent'
+            steps = [
+                {"message": "Removing app files",      "detail": "Cleaning up all app data"},
+                {"message": "Clearing system entries", "detail": "Removing from installed programs"},
+            ]
+        elif any(w in low_in for w in ("close", "kill", "band")):
+            action, action_label, emoji, app_name = "close", "Close", "\u2715", cleaned_app
+            cmd = f"taskkill /IM {app_name}.exe /F"
+            steps = [{"message": f"Closing {app_name}", "detail": "Stopping safely"}]
+        elif any(w in low_in for w in ("open", "launch", "start", "kholo")):
+            action, action_label, emoji, app_name = "open", "Open", "\U0001f680", cleaned_app
+            cmd = f"start {app_name}"
+            steps = [{"message": f"Opening {app_name}", "detail": "Launching the app for you"}]
+
+    app_id: Optional[str] = None
+    source: Optional[str] = None
+    src_m = re.search(r'--source\s+([A-Za-z0-9_\-]+)', cmd, re.IGNORECASE)
+    if src_m:
+        source = src_m.group(1).lower()
+    if action in ("install", "uninstall"):
+        known = WINGET_KNOWN_IDS.get(app_name.strip().lower())
+        if known:
+            app_id = known[0]
+            source = source or known[1]
+
     return dict(action=action, action_label=action_label, emoji=emoji,
-                app_name=app_name, steps=steps, command=cmd)
+                app_name=app_name, app_id=app_id, source=source, steps=steps, command=cmd)
 
 
 def sse(data: dict) -> str:
@@ -294,41 +359,60 @@ DETACHED  = getattr(subprocess, 'DETACHED_PROCESS', 0)          # Don't attach t
 
 def silent_launch(app_name: str) -> bool:
     """
-    Launch an app with ZERO visible terminal/CMD windows.
-    Uses PowerShell Start-Process with fully hidden window, then os.startfile fallback.
-    Never spawns cmd.exe.
+    Launch an app silently with ZERO visible terminal windows:
+      1. Search Start Menu shortcuts (.lnk)
+      2. Search Microsoft Store apps (Get-StartApps)
+      3. Direct Start-Process alias / PATH command
+    Uses shell=False & parameterized -EncodedCommand safely.
     """
     import os as _os
+    import base64 as _b64
     name = app_name.strip().strip('"').strip("'")
+    if not name:
+        return False
     alias = APP_ALIASES.get(name.lower(), name)
 
-    # Strategy 1: PowerShell with hidden window â€” most reliable, zero flicker
+    q_name = name.replace("'", "''")
+    q_alias = alias.replace("'", "''")
+    ps_script = f"""
+$ErrorActionPreference = 'SilentlyContinue'
+$targets = @('{q_alias}', '{q_name}')
+$startDirs = @("$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs", "$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs")
+foreach ($t in $targets) {{
+  foreach ($d in $startDirs) {{
+    if (Test-Path $d) {{
+      $lnk = Get-ChildItem -Path $d -Recurse -Filter "*.lnk" | Where-Object {{ $_.BaseName -like "*$t*" }} | Select-Object -First 1
+      if ($lnk) {{ Start-Process $lnk.FullName; exit 0 }}
+    }}
+  }}
+}}
+foreach ($t in $targets) {{
+  $app = Get-StartApps | Where-Object {{ $_.Name -like "*$t*" }} | Select-Object -First 1
+  if ($app) {{ Start-Process ("shell:AppsFolder\\" + $app.AppID); exit 0 }}
+}}
+Start-Process '{q_alias}' -ErrorAction Stop
+exit 0
+"""
+    encoded = _b64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
     try:
-        subprocess.Popen(
-            [
-                "powershell",
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle", "Hidden",
-                "-Command", f'Start-Process "{alias}"',
-            ],
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
             creationflags=NO_WINDOW | DETACHED,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
+            timeout=15,
         )
-        return True
+        if res.returncode == 0:
+            return True
     except Exception:
         pass
 
-    # Strategy 2: os.startfile â€” pure Windows Shell API, zero CMD/terminal
     try:
         _os.startfile(alias)
         return True
     except Exception:
-        pass
-
-    return False
+        return False
 
 
 # â”€â”€ Routes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -382,6 +466,7 @@ async def execute(req: ExecuteRequest):
                     "action": req.action,
                     "app_name": req.app_name,
                     "app_id": req.app_id or req.app_name,
+                    "source": req.source,
                     "action_label": req.action_label
                 }, timeout_sec=180)
 
@@ -394,52 +479,114 @@ async def execute(req: ExecuteRequest):
                     yield sse({"type":"step","index":2,"status":"done",
                                "message":"Completed 🎉",
                                "detail": f"{req.app_name} is ready on your computer."})
+                    yield sse({"type":"done","message":"All done!"})
                 else:
                     err_msg = res.get("error", "Local execution failed")
                     yield sse({"type":"step","index":1,"status":"error",
                                "message":"Operation failed or denied",
                                "detail": err_msg})
-                yield sse({"type":"done","message":"All done!"})
+                    yield sse({"type":"error","message":"Operation failed","detail":err_msg})
                 return
 
             # Standalone Local Mode Fallback
             if sys.platform != "win32" or is_cloud_environment():
+                msg = "Please connect your ALOA Windows Companion Agent to run software actions on your computer."
                 yield sse({"type":"step","index":1,"status":"error",
                            "message":"Device Not Connected",
-                           "detail":"Please connect your ALOA Windows Companion Agent to run software actions on your computer."})
-                yield sse({"type":"done","message":"Finished"})
+                           "detail":msg})
+                yield sse({"type":"error","message":"Device Not Connected","detail":msg})
                 return
 
             if req.action == "install":
                 yield sse({"type":"step","index":1,"status":"active",
-                           "message":"Downloading...",
-                           "detail":"Fetching package via Winget"})
+                           "message":"Checking & downloading package...",
+                           "detail":f"Querying official Winget catalog for {req.app_name}"})
 
-                clean_id = req.app_id or req.app_name
-                clean_id = re.sub(r'[^A-Za-z0-9_\.\-]', '', clean_id)
-                cmd_args = ["winget", "install", "--id", clean_id, "--silent", "--accept-package-agreements", "--accept-source-agreements"]
+                prog_q: asyncio.Queue[str] = asyncio.Queue()
+                active_loop = asyncio.get_running_loop()
 
-                result = await loop.run_in_executor(
-                    None,
-                    lambda: subprocess.run(
-                        cmd_args, shell=False, capture_output=True, text=True, timeout=300, creationflags=NO_WINDOW
+                def _on_winget_progress(line_msg: str):
+                    try:
+                        active_loop.call_soon_threadsafe(prog_q.put_nowait, line_msg)
+                    except Exception:
+                        pass
+
+                def _invoke_install():
+                    kw = dict(
+                        app_name=req.app_name,
+                        app_id=req.app_id if req.app_id and req.app_id != req.app_name else None,
+                        source=req.source,
+                        timeout=180,
                     )
-                )
+                    try:
+                        return run_winget_action("install", **kw, progress_cb=_on_winget_progress)
+                    except TypeError:
+                        return run_winget_action("install", **kw)
 
-                already = "no applicable upgrade" in (result.stdout or "").lower() or result.returncode == -1978335212
+                fut = loop.run_in_executor(None, _invoke_install)
+                started_ts = active_loop.time()
+                installing_phase = False
+                last_detail = f"Contacting Winget for {req.app_name}..."
+
+                while not fut.done():
+                    try:
+                        line_msg = await asyncio.wait_for(prog_q.get(), timeout=1.5)
+                        last_detail = line_msg
+                        low_line = line_msg.lower()
+                        if not installing_phase and any(
+                            k in low_line for k in ("verified installer hash", "starting package install", "successfully verified")
+                        ):
+                            installing_phase = True
+                            yield sse({"type":"step","index":1,"status":"done",
+                                       "message":"Downloaded from official source",
+                                       "detail":"Installer verified cleanly"})
+                            yield sse({"type":"step","index":2,"status":"active",
+                                       "message":"Installing silently...",
+                                       "detail":last_detail})
+                        else:
+                            cur_idx = 2 if installing_phase else 1
+                            cur_msg = "Installing silently..." if installing_phase else "Downloading from official source..."
+                            yield sse({"type":"step","index":cur_idx,"status":"active",
+                                       "message":cur_msg,"detail":last_detail})
+                    except asyncio.TimeoutError:
+                        elapsed = int(active_loop.time() - started_ts)
+                        cur_idx = 2 if installing_phase else 1
+                        cur_msg = "Installing silently..." if installing_phase else "Downloading from official source..."
+                        yield sse({"type":"step","index":cur_idx,"status":"active",
+                                   "message":cur_msg,
+                                   "detail":f"{last_detail} ({elapsed}s)"})
+
+                # Drain any remaining queued progress messages before processing outcome
+                while not prog_q.empty():
+                    prog_q.get_nowait()
+
+                outcome = fut.result()
+
+                if not outcome["success"]:
+                    err_detail = outcome["error"] or f"Could not install {req.app_name}."
+                    yield sse({"type":"step","index":2 if installing_phase else 1,"status":"error",
+                               "message":f"Failed to install {req.app_name}",
+                               "detail":err_detail})
+                    yield sse({"type":"error","message":f"Could not install {req.app_name}","detail":err_detail})
+                    return
+
+                already = outcome["already_installed"]
                 yield sse({"type":"step","index":1,"status":"done",
-                           "message": "Already installed!" if already else "Installed successfully",
+                           "message": "Already installed!" if already else "Downloaded from official source",
+                           "detail": f"{req.app_name} is already on your computer." if already else "Official installer verified"})
+                yield sse({"type":"step","index":2,"status":"done",
+                           "message": "Skipped reinstall (up to date)" if already else "Installed silently",
                            "detail": f"{req.app_name} is ready on your computer."})
 
-                await asyncio.sleep(0.3)
-                yield sse({"type":"step","index":2,"status":"active",
-                           "message":f"Opening {req.app_name}...",
-                           "detail":"Launching it for you"})
+                await asyncio.sleep(0.25)
+                yield sse({"type":"step","index":3,"status":"active",
+                           "message":f"Launching {req.app_name}...",
+                           "detail":"Opening app for you"})
 
                 ok = await loop.run_in_executor(None, silent_launch, req.app_name)
-                yield sse({"type":"step","index":2,"status":"done",
-                           "message": f"{req.app_name} is open!" if ok else "Done — open it from your Start Menu",
-                           "detail": "App launched" if ok else "Installation succeeded; open manually if needed"})
+                yield sse({"type":"step","index":3,"status":"done",
+                           "message": f"{req.app_name} is open!" if ok else "Ready — open from Start Menu",
+                           "detail": "App launched" if ok else "Installed cleanly; open manually if needed"})
 
             elif req.action == "open":
                 yield sse({"type":"step","index":1,"status":"active",
@@ -449,20 +596,33 @@ async def execute(req: ExecuteRequest):
                 yield sse({"type":"step","index":1,"status":"done" if ok else "error",
                            "message":f"{req.app_name} is open!" if ok else f"Could not find {req.app_name}",
                            "detail":"Ready to use" if ok else "Make sure it is installed on your computer"})
+                if not ok:
+                    yield sse({"type":"error","message":f"Could not find {req.app_name}","detail":"Make sure it is installed on your computer"})
+                    return
 
             elif req.action == "uninstall":
-                clean_id = req.app_id or req.app_name
-                clean_id = re.sub(r'[^A-Za-z0-9_\.\-]', '', clean_id)
                 yield sse({"type":"step","index":1,"status":"active",
                            "message":f"Removing {req.app_name}...",
                            "detail":"Uninstalling package"})
-                cmd_args = ["winget", "uninstall", "--id", clean_id, "--silent"]
-                res = await loop.run_in_executor(
+                outcome = await loop.run_in_executor(
                     None,
-                    lambda: subprocess.run(cmd_args, shell=False, capture_output=True, text=True, timeout=180, creationflags=NO_WINDOW)
+                    lambda: run_winget_action(
+                        "uninstall",
+                        app_name=req.app_name,
+                        app_id=req.app_id if req.app_id and req.app_id != req.app_name else None,
+                        source=req.source,
+                        timeout=180,
+                    )
                 )
-                yield sse({"type":"step","index":1,"status":"done" if res.returncode == 0 else "error",
-                           "message":f"{req.app_name} removed" if res.returncode == 0 else "Uninstall failed",
+                if not outcome["success"]:
+                    err_detail = outcome["error"] or f"Could not uninstall {req.app_name}."
+                    yield sse({"type":"step","index":1,"status":"error",
+                               "message":"Uninstall failed",
+                               "detail":err_detail})
+                    yield sse({"type":"error","message":f"Could not remove {req.app_name}","detail":err_detail})
+                    return
+                yield sse({"type":"step","index":1,"status":"done",
+                           "message":f"{req.app_name} removed",
                            "detail":"Application has been uninstalled"})
 
             elif req.action == "close":
@@ -483,6 +643,7 @@ async def execute(req: ExecuteRequest):
 
         except Exception as e:
             yield sse({"type":"step","index":1,"status":"error","message":"Execution error","detail":str(e)})
+            yield sse({"type":"error","message":"Execution error","detail":str(e)})
 
     return StreamingResponse(
         stream(),
@@ -503,6 +664,98 @@ def _impact(bytes_val: float) -> str:
         return "moderate"
     return "normal"
 
+
+def _generate_system_insight(
+    cpu: float,
+    ram: float,
+    disk_val: float,
+    disk_free_str: str,
+    processes: list,
+    junk_label: str,
+    hostname: Optional[str] = None,
+) -> str:
+    """
+    Generate a concise, diagnostic AI insight from real system telemetry.
+    Falls back to metric-aware rule diagnosis if LLM providers are unreachable.
+    """
+    top_summary = ", ".join(
+        f"{p.get('name')} ({p.get('mem_label')})" for p in processes[:3]
+    ) or "no heavy background apps"
+    host_prefix = f" on {hostname}" if hostname else ""
+    prompt = (
+        f"Analyze these live PC vitals{host_prefix}:\n"
+        f"- CPU: {cpu}%\n"
+        f"- RAM: {ram}%\n"
+        f"- Disk used: {disk_val}% ({disk_free_str} free)\n"
+        f"- Top RAM apps: {top_summary}\n"
+        f"- Temp junk files: {junk_label}\n\n"
+        "Write 1-2 crisp, helpful sentences diagnosing system health and naming the exact top app "
+        "or action to take (or confirming healthy status). Plain text only, no markdown or labels."
+    )
+    try:
+        reply = _router_call_feature(
+            "feature_2",
+            prompt,
+            system_prompt="You are ALOA System Insights, a sharp Windows PC performance analyst.",
+            max_tokens=600,
+            temperature=0.2,
+            timeout=8,
+            title="ALOA System Insights",
+        )
+        cleaned = " ".join(reply.replace("**", "").split())
+        if cleaned:
+            return cleaned
+    except Exception:
+        pass
+
+    # Deterministic diagnostic fallback
+    top_app = processes[0] if processes else None
+    top_hint = f"{top_app['name']} is using {top_app['mem_label']}" if top_app else "background processes are light"
+    if ram > 85 or cpu > 85:
+        return f"High system load{host_prefix} (CPU {cpu}%, RAM {ram}%) — {top_hint}; closing unused tasks or clearing {junk_label} of temp files will restore responsiveness."
+    if ram > 70 or cpu > 60:
+        return f"Moderate resource pressure{host_prefix} (CPU {cpu}%, RAM {ram}%) — {top_hint} with {junk_label} in temp storage."
+    return f"System health looks smooth{host_prefix} (CPU {cpu}%, RAM {ram}%, {disk_free_str} free); top consumer is {top_hint}."
+
+
+def _collect_local_top_processes(limit: int = 5) -> list:
+    """Aggregate local processes by normalized name and compute accurate memory impact."""
+    total_ram = psutil.virtual_memory().total
+    skip_names = {"system idle process", "system", "registry", "memcompression", "idle"}
+    grouped = {}
+    for proc in psutil.process_iter(["pid", "name", "memory_percent"]):
+        try:
+            info = proc.info
+            raw_name = info.get("name") or ""
+            mem_pct = info.get("memory_percent") or 0.0
+            if not raw_name or mem_pct <= 0:
+                continue
+            clean = raw_name.replace(".exe", "").strip()
+            if clean.lower() in skip_names:
+                continue
+            display = clean.capitalize()
+            mem_bytes = (mem_pct / 100.0) * total_ram
+            entry = grouped.get(display)
+            if entry is None:
+                grouped[display] = {"pid": info["pid"], "name": display, "mem_bytes": mem_bytes}
+            else:
+                entry["mem_bytes"] += mem_bytes
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    top = sorted(grouped.values(), key=lambda x: x["mem_bytes"], reverse=True)[:limit]
+    return [
+        {
+            "rank": i + 1,
+            "name": item["name"],
+            "pid": item["pid"],
+            "mem_label": _format_mb(item["mem_bytes"]),
+            "impact": _impact(item["mem_bytes"]),
+        }
+        for i, item in enumerate(top)
+    ]
+
+
 @app.get("/api/system-doctor/scan")
 async def system_doctor_scan(session_id: Optional[str] = None):
     """Scan CPU, RAM, disk, top processes — dispatches to paired laptop or falls back to server metrics."""
@@ -520,18 +773,29 @@ async def system_doctor_scan(session_id: Optional[str] = None):
                 disk_val = round(d.get("disk_pct", 0), 1)
                 disk_free_gb = round(d.get("disk_free_gb", 0), 1)
                 disk_free_str = f"{disk_free_gb} GB" if disk_free_gb else "N/A"
+                junk_label = d.get("junk_label") or "0 MB"
                 procs = []
                 for i, p in enumerate(d.get("top_processes", [])):
+                    mem_mb = float(p.get("mem_mb", 0) or 0)
+                    mem_bytes = float(p.get("mem_bytes", mem_mb * 1024 * 1024) or 0)
+                    mem_pct = float(p.get("mem_pct", 0) or 0)
+                    impact = "critical" if (mem_pct > 20 or mem_mb > 1000) else ("moderate" if (mem_pct > 10 or mem_mb > 400) else "normal")
                     procs.append({
                         "rank": i + 1,
                         "name": p.get("name", "Unknown"),
                         "pid": p.get("pid", 0),
-                        "mem_label": f"{p.get('mem_mb', 0)} MB",
-                        "impact": "critical" if p.get("mem_pct", 0) > 20 else ("moderate" if p.get("mem_pct", 0) > 10 else "normal")
+                        "mem_label": _format_mb(mem_bytes) if mem_bytes else f"{mem_mb} MB",
+                        "impact": impact,
                     })
                 cpu_status = "critical" if cpu > 85 else ("high" if cpu > 60 else "stable")
                 ram_status = "critical" if ram > 85 else ("high" if ram > 70 else "stable")
                 disk_status = "critical" if disk_val > 90 else ("high" if disk_val > 75 else "stable")
+                hostname = agent_info.get("hostname")
+                insight = await loop.run_in_executor(
+                    None,
+                    _generate_system_insight,
+                    cpu, ram, disk_val, disk_free_str, procs, junk_label, hostname,
+                )
                 return {
                     "cpu": cpu,
                     "ram": ram,
@@ -544,10 +808,10 @@ async def system_doctor_scan(session_id: Optional[str] = None):
                     "ram_percent": ram,
                     "disk_percent": disk_val,
                     "processes": procs,
-                    "junk_label": "Ready to scan",
-                    "insight": f"Live laptop vitals from {agent_info.get('hostname')}: CPU at {cpu}%, RAM at {ram}%.",
+                    "junk_label": junk_label,
+                    "insight": insight,
                     "is_remote_agent": True,
-                    "agent_hostname": agent_info.get("hostname")
+                    "agent_hostname": hostname
                 }
 
     # Fallback to local server metrics
@@ -557,7 +821,6 @@ async def system_doctor_scan(session_id: Optional[str] = None):
     if isinstance(stats, str):
         return {"error": True, "message": stats}
 
-    total_ram = psutil.virtual_memory().total
     root_path = "C:\\" if sys.platform == "win32" else "/"
     try:
         disk = psutil.disk_usage(root_path)
@@ -568,22 +831,19 @@ async def system_doctor_scan(session_id: Optional[str] = None):
         disk_val = 50.0
         disk_free_str = "N/A"
 
-    processes = []
-    for i, p in enumerate(stats.get("top_apps", [])[:5]):
-        mem_bytes = (p["memory_percent"] / 100) * total_ram
-        processes.append({
-            "rank": i + 1,
-            "name": p["name"].replace(".exe", "").capitalize(),
-            "pid": p["pid"],
-            "mem_label": _format_mb(mem_bytes),
-            "impact": _impact(mem_bytes),
-        })
+    processes = await loop.run_in_executor(None, _collect_local_top_processes, 5)
 
     cpu = round(stats.get("cpu_total", 0), 1)
     ram = round(stats.get("ram_total", 0), 1)
     cpu_status = "critical" if cpu > 85 else ("high" if cpu > 60 else "stable")
     ram_status = "critical" if ram > 85 else ("high" if ram > 70 else "stable")
     disk_status = "critical" if disk_val > 90 else ("high" if disk_val > 75 else "stable")
+    junk_label = junk.get("text", "0 MB") if isinstance(junk, dict) else "0 MB"
+    insight = await loop.run_in_executor(
+        None,
+        _generate_system_insight,
+        cpu, ram, disk_val, disk_free_str, processes, junk_label, None,
+    )
 
     return {
         "cpu": cpu,
@@ -597,8 +857,8 @@ async def system_doctor_scan(session_id: Optional[str] = None):
         "ram_percent": ram,
         "disk_percent": disk_val,
         "processes": processes,
-        "junk_label": junk.get("text", "0 MB") if isinstance(junk, dict) else "0 MB",
-        "insight": f"System scan complete. CPU is {cpu}%, RAM is {ram}%.",
+        "junk_label": junk_label,
+        "insight": insight,
         "is_remote_agent": False
     }
 
@@ -846,32 +1106,17 @@ async def cloud_connect(req: CloudConnectRequest):
 
 
 def _gemini_call(messages: list, system_prompt: str) -> str:
-    """Call Gemini with conversation history. Returns response text."""
-    from google import genai as _genai
-    keys = [
-        os.environ.get("GEMINI_API_KEY_1", ""),
-        os.environ.get("GEMINI_API_KEY_2", ""),
-    ]
-    full_prompt = (
-        system_prompt
-        + "\n\n"
-        + "\n".join(
-            f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}"
-            for m in messages
-        )
+    """Call Gemini (5-key pool + cross-provider failover) with conversation history."""
+    return _router_call_feature(
+        "feature_7",
+        messages,
+        system_prompt=system_prompt,
+        models_by_provider={"gemini": _ROUTER_GEMINI_MODELS},
+        max_tokens=4096,
+        temperature=0.2,
+        timeout=90,
+        title="ALOA Cloud Healer",
     )
-    for key in keys:
-        if not key:
-            continue
-        try:
-            client = _genai.Client(api_key=key)
-            resp = client.models.generate_content(
-                model="gemini-2.5-flash", contents=full_prompt
-            )
-            return resp.text or ""
-        except Exception:
-            continue
-    raise ConnectionError("Gemini keys exhausted.")
 
 
 
@@ -1164,10 +1409,10 @@ try:
         get_video_id,
         fetch_transcript,
         generate_structured_notes as _generate_structured_notes_orig,
+        render_notes_pdf,
     )
     import features.feature_4.core as _f4_core
-    # Patch the model list â€” gemini-3.6-flash doesn't exist; use gemini-2.5-flash
-    _f4_core.GEMINI_MODELS = ["gemini-2.5-flash", "gemini-flash-latest"]
+    _f4_core.GEMINI_MODELS = list(_ROUTER_GEMINI_MODELS)
 
     def generate_structured_notes(transcript: str) -> str:
         return _generate_structured_notes_orig(transcript) or ""
@@ -1208,15 +1453,8 @@ def _extract_title(md: str) -> str:
     return "Lecture Notes"
 
 def _generate_notes_from_video_url(url: str) -> str:
-    """Multimodal fallback using Gemini 2.5 Flash native YouTube understanding."""
-    from google import genai
+    """Multimodal fallback using Gemini native YouTube understanding across 5 rotating keys."""
     from google.genai import types
-
-    keys = [
-        os.environ.get("GEMINI_API_KEY_1", ""),
-        os.environ.get("GEMINI_API_KEY_2", ""),
-        os.environ.get("GEMINI_API_KEY_F5_1", ""),
-    ]
     prompt = """
 Act as an Expert Professor. Analyze this lecture/video and create comprehensive structured study notes.
 
@@ -1238,212 +1476,31 @@ Practical use cases, industry applications, or solved examples.
 ### ðŸ“ Key Takeaways & Summary
 Bullet-point recap of the most important points to remember.
 """
-    last_err = None
-    for k in keys:
-        if not k:
-            continue
-        try:
-            client = genai.Client(api_key=k)
-            part = types.Part.from_uri(file_uri=url, mime_type="video/*")
-            res = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=[part, prompt]
-            )
-            if res.text:
-                return res.text
-        except Exception as e:
-            last_err = e
-            continue
-    return f"AI PROCESSING ERROR: {last_err}"
+    try:
+        part = types.Part.from_uri(file_uri=url, mime_type="video/*")
+        return _router_call_gemini_contents(
+            [part, prompt],
+            models=_ROUTER_GEMINI_MODELS,
+            key_limit=5,
+            extra_env_vars=[
+                "GEMINI_API_KEY_1",
+                "GEMINI_API_KEY_2",
+                "GEMINI_API_KEY_3",
+                "GEMINI_API_KEY_4",
+                "GEMINI_API_KEY_5",
+                "GEMINI_API_KEY_F5_1",
+            ],
+            feature_name="feature_4_multimodal",
+        )
+    except Exception as e:
+        return f"AI PROCESSING ERROR: {e}"
 
 
 def _write_pdf(title: str, content: str, out_path: str) -> bool:
-    """Generate a beautiful, student-friendly PDF from markdown notes."""
-    import re as _re
-    try:
-        from fpdf import FPDF
-
-        # â”€â”€ Emoji â†’ safe ASCII (fpdf core fonts = latin-1 only) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        EMOJI_MAP = {
-            "\U0001f3af": ">>", "\U0001f4d6": ">>", "\u2699\ufe0f": ">>",
-            "\U0001f680": ">>", "\U0001f4dd": ">>", "\u2705": "[v]",
-            "\u274c": "[x]", "\u2b50": "[*]", "\U0001f4a1": "[TIP]",
-            "\u26a0\ufe0f": "[!]", "\U0001f511": "[KEY]",
-            "\U0001f4cc": "[>]", "\U0001f3c6": "[GOAL]", "\U0001f525": "[HOT]",
-            "\u2019": "'", "\u2018": "'", "\u201c": '"', "\u201d": '"',
-            "\u2013": "-", "\u2014": "--", "\u2026": "...",
-        }
-
-        def clean(text: str) -> str:
-            for emoji, alt in EMOJI_MAP.items():
-                text = text.replace(emoji, alt)
-            return text.encode("latin-1", "replace").decode("latin-1")
-
-        # â”€â”€ Inline bold renderer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        def write_rich(pdf, text: str, x0: float, lh: float, sz: int):
-            parts = _re.split(r'\*\*(.+?)\*\*', text)
-            pdf.set_x(x0)
-            right_edge = pdf.w - pdf.r_margin
-            for i, part in enumerate(parts):
-                if not part:
-                    continue
-                bold = (i % 2 == 1)
-                pdf.set_font("helvetica", "B" if bold else "", sz)
-                words = part.split(" ")
-                for j, word in enumerate(words):
-                    if not word:
-                        continue
-                    space = " " if j < len(words) - 1 else ""
-                    cw = pdf.get_string_width(word + space)
-                    if pdf.get_x() + cw > right_edge:
-                        pdf.ln(lh)
-                        pdf.set_x(x0)
-                    pdf.cell(cw, lh, word + space)
-
-        # â”€â”€ Section colour map â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        COLORS = {
-            "concept":     (14, 116, 144),
-            "breakdown":   (37,  99, 235),
-            "step":        (124, 58, 237),
-            "workflow":    (124, 58, 237),
-            "application": (5,  150, 105),
-            "example":     (5,  150, 105),
-            "summary":     (220, 38,  38),
-            "takeaway":    (220, 38,  38),
-            "key":         (234, 88,  12),
-            "formula":     (168, 85, 247),
-        }
-
-        def pick_color(text: str):
-            low = text.lower()
-            for k, c in COLORS.items():
-                if k in low:
-                    return c
-            return (14, 116, 144)
-
-        # â”€â”€ Layout constants â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        SZ   = 10          # body font size
-        HZ   = 12          # section heading size
-        LM   = 18          # left margin
-        RM   = 15          # right margin
-        LH   = 6.5         # base line height
-        BIND = 9           # bullet / number indent
-
-        # â”€â”€ PDF class with footer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        class NotesPDF(FPDF):
-            def header(self): pass
-            def footer(self):
-                self.set_y(-14)
-                self.set_font("helvetica", "I", 8)
-                self.set_text_color(160, 160, 160)
-                self.cell(0, 8, f"ALOA Notes  |  Page {self.page_no()}", align="C")
-
-        pdf = NotesPDF(format="A4")
-        pdf.set_margins(LM, 20, RM)
-        pdf.set_auto_page_break(auto=True, margin=22)
-        pdf.add_page()
-        epw = pdf.w - LM - RM
-
-        # â”€â”€ TITLE BANNER â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        pdf.set_fill_color(10, 15, 30)
-        pdf.rect(0, 0, pdf.w, 50, style="F")
-        # teal accent strip
-        pdf.set_fill_color(14, 116, 144)
-        pdf.rect(0, 0, 5, 50, style="F")
-        # badge
-        pdf.set_xy(LM, 9)
-        pdf.set_font("helvetica", "B", 7)
-        pdf.set_text_color(14, 116, 144)
-        pdf.cell(epw, 5, "ALOA  YOUTUBE NOTES  |  AI-GENERATED STUDY GUIDE", align="L")
-        # title text
-        pdf.set_xy(LM, 18)
-        pdf.set_font("helvetica", "B", 17)
-        pdf.set_text_color(248, 250, 252)
-        pdf.multi_cell(epw, 9, clean(title))
-        # push below banner
-        pdf.set_y(max(pdf.get_y() + 4, 58))
-
-        # â”€â”€ BODY â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        blank = 0
-        for raw in content.split("\n"):
-            cs = clean(raw.strip())
-
-            # H1 â€” already in banner
-            if cs.startswith("# ") and not cs.startswith("## "):
-                continue
-
-            # Empty line
-            if not cs:
-                blank += 1
-                if blank <= 1:
-                    pdf.ln(LH * 0.55)
-                continue
-            blank = 0
-
-            # H2 / H3 â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-            if cs.startswith("## ") or cs.startswith("### "):
-                pdf.ln(6)
-                htext = cs.lstrip("#").strip()
-                col = pick_color(htext)
-                r, g, b = col
-                # accent bar
-                by = pdf.get_y()
-                pdf.set_fill_color(r, g, b)
-                pdf.rect(LM - 6, by + 0.5, 4, 8, style="F")
-                # heading
-                pdf.set_x(LM)
-                pdf.set_font("helvetica", "B", HZ)
-                pdf.set_text_color(r, g, b)
-                pdf.cell(epw, 8, htext, ln=True)
-                # fine underline
-                y2 = pdf.get_y()
-                lc = tuple(min(255, c + 165) for c in col)
-                pdf.set_draw_color(*lc)
-                pdf.set_line_width(0.3)
-                pdf.line(LM, y2, LM + epw, y2)
-                pdf.set_line_width(0.2)
-                pdf.ln(4)
-                continue
-
-            # Bullet â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-            if cs.startswith("- ") or cs.startswith("* "):
-                tx = LM + BIND
-                cy = pdf.get_y() + LH / 2 + 0.4
-                pdf.set_fill_color(14, 116, 144)
-                pdf.ellipse(LM + 2.5, cy - 1.5, 2.5, 2.5, style="F")
-                pdf.set_x(tx)
-                pdf.set_text_color(30, 41, 59)
-                write_rich(pdf, cs[2:], tx, LH, SZ)
-                pdf.ln(LH + 2)
-                continue
-
-            # Numbered list â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-            m = _re.match(r'^(\d+)\.\s+(.+)$', cs)
-            if m:
-                tx = LM + BIND
-                pdf.set_x(LM + 1)
-                pdf.set_font("helvetica", "B", SZ)
-                pdf.set_text_color(14, 116, 144)
-                pdf.cell(BIND - 1, LH, f"{m.group(1)}.")
-                pdf.set_x(tx)
-                pdf.set_text_color(30, 41, 59)
-                write_rich(pdf, m.group(2), tx, LH, SZ)
-                pdf.ln(LH + 2)
-                continue
-
-            # Normal paragraph â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-            pdf.set_x(LM)
-            pdf.set_text_color(30, 41, 59)
-            write_rich(pdf, cs, LM, LH, SZ)
-            pdf.ln(LH + 1.2)
-
-        pdf.output(out_path)
-        return True
-
-    except Exception as e:
-        print(f"[PDF] Error: {e}")
-        import traceback; traceback.print_exc()
+    """Generate a clean, styled A4 PDF from markdown notes."""
+    if not _F4_OK:
         return False
+    return render_notes_pdf(title, content, out_path)
 
 
 class YTNotesRequest(BaseModel):
@@ -1551,7 +1608,7 @@ async def yt_generate(req: YTNotesRequest):
 
             note_id    = uuid.uuid4().hex[:8]
             title      = _extract_title(notes_md)
-            safe_name  = re.sub(r"[^a-zA-Z0-9_\-]", "_", title)[:40]
+            safe_name  = re.sub(r"[^a-zA-Z0-9_\-]+", "_", title).strip("_")[:40] or "Lecture_Notes"
             md_file    = f"{note_id}_{safe_name}.md"
             pdf_file   = f"{note_id}_{safe_name}.pdf"
 
@@ -1561,6 +1618,10 @@ async def yt_generate(req: YTNotesRequest):
             pdf_ok = await loop.run_in_executor(
                 None, _write_pdf, title, notes_md, os.path.join(NOTES_DIR, pdf_file)
             )
+            if not pdf_ok:
+                yield sse({"type": "error", "message": "PDF generation failed",
+                           "detail": "Notes were written but PDF could not be created"})
+                return
 
             # Save to history
             history = _load_yt_history()
@@ -1689,7 +1750,7 @@ def _compute_diff(original: str, fixed: str, filename: str) -> list:
 async def ch_browse_folder(session_id: Optional[str] = None):
     """Open native Windows folder picker dialog via PowerShell (local) or dispatch to paired companion (cloud)."""
     import features.feature_6.core as _f6
-    _f6.GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+    _f6.GEMINI_MODELS = list(_ROUTER_GEMINI_MODELS)
 
     # If paired companion session is provided, dispatch to companion
     if session_id:
@@ -1707,15 +1768,37 @@ async def ch_browse_folder(session_id: Optional[str] = None):
             "message": "Native folder browser is disabled in cloud deployments without a paired ALOA Companion Agent."
         }
 
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            import ctypes.wintypes as wintypes
+            u32 = ctypes.windll.user32
+            k32 = ctypes.windll.kernel32
+            h_desk = u32.GetThreadDesktop(k32.GetCurrentThreadId())
+            buf = ctypes.create_unicode_buffer(256)
+            needed = wintypes.DWORD()
+            if u32.GetUserObjectInformationW(h_desk, 2, buf, 512, ctypes.byref(needed)):
+                desk_name = (buf.value or "").strip().lower()
+                if desk_name and desk_name != "default":
+                    return {
+                        "path": "",
+                        "cancelled": True,
+                        "use_inpage_picker": True,
+                    }
+        except Exception:
+            pass
+
     def _run_picker():
-        # Use PowerShell WinForms dialog — works even when uvicorn has no display context
+        # Use a TopMost owner Form so the Windows folder picker pops up cleanly in front of the browser
         ps_script = (
             "Add-Type -AssemblyName System.Windows.Forms; "
+            "$owner = New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false; WindowState='Minimized'}; "
             "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
             "$d.Description = 'Select Project Folder'; "
             "$d.ShowNewFolderButton = $true; "
-            "$null = $d.ShowDialog(); "
-            "Write-Output $d.SelectedPath"
+            "$null = $d.ShowDialog($owner); "
+            "Write-Output $d.SelectedPath; "
+            "$owner.Dispose()"
         )
         try:
             res = subprocess.run(
@@ -1733,6 +1816,82 @@ async def ch_browse_folder(session_id: Optional[str] = None):
     loop = asyncio.get_event_loop()
     path = await loop.run_in_executor(None, _run_picker)
     return {"path": path, "cancelled": not bool(path)}
+
+
+@app.get("/api/code-healer/list-dirs")
+async def ch_list_dirs(path: str = ""):
+    """
+    List local directories for the in-browser folder picker when native WinForms dialog
+    is unavailable (e.g., background shell without GUI desktop). Blocked in cloud mode.
+    """
+    if is_cloud_environment():
+        raise HTTPException(
+            status_code=403,
+            detail="Directory listing is disabled on cloud deployments without a paired ALOA Companion Agent.",
+        )
+
+    import string
+
+    home_dir = os.path.expanduser("~")
+    shortcuts = []
+    for label, spath in (
+        ("ALOA Workspace", PROJECT_ROOT),
+        ("Desktop", os.path.join(home_dir, "Desktop")),
+        ("Documents", os.path.join(home_dir, "Documents")),
+        ("Home", home_dir),
+    ):
+        if spath and os.path.isdir(spath):
+            shortcuts.append({"name": label, "path": spath})
+
+    drives = []
+    if sys.platform == "win32":
+        for letter in string.ascii_uppercase:
+            drv = f"{letter}:\\"
+            if os.path.isdir(drv):
+                drives.append({"name": f"{letter}:\\", "path": drv})
+    else:
+        drives.append({"name": "/", "path": "/"})
+
+    target = (path or "").strip()
+    if not target:
+        return {
+            "current_path": "",
+            "parent_path": "",
+            "shortcuts": shortcuts,
+            "dirs": drives,
+        }
+
+    abs_target = os.path.abspath(target)
+    if not os.path.isdir(abs_target):
+        raise HTTPException(status_code=400, detail=f"Folder not found: {target}")
+
+    parent = os.path.dirname(abs_target.rstrip("\\/"))
+    # At drive root (e.g. C:\ or P:\), going up returns to drive list ("")
+    if parent == abs_target or parent == abs_target.rstrip("\\/") or (sys.platform == "win32" and len(abs_target) <= 3):
+        parent = ""
+
+    dirs = []
+    try:
+        with os.scandir(abs_target) as it:
+            for entry in it:
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if entry.name.startswith("$") or entry.name in ("System Volume Information", "Recovery"):
+                        continue
+                    dirs.append({"name": entry.name, "path": entry.path})
+                except OSError:
+                    continue
+    except PermissionError:
+        raise HTTPException(status_code=403, detail=f"Permission denied: {abs_target}")
+
+    dirs.sort(key=lambda d: (d["name"].startswith("."), d["name"].lower()))
+    return {
+        "current_path": abs_target,
+        "parent_path": parent,
+        "shortcuts": shortcuts,
+        "dirs": dirs[:300],
+    }
 
 
 @app.post("/api/code-healer/scan")
@@ -1758,7 +1917,8 @@ async def ch_scan(req: CHScanRequest):
                 folder_path=data.get("folder", folder),
                 source_files=data.get("source_files", []),
                 proj_type=data.get("project_type", "unknown"),
-                run_command=data.get("run_command", "")
+                run_command=data.get("run_command", ""),
+                preloaded_contents=data.get("file_contents") or {},
             )
             agent.is_remote = True
             agent.paired_session_id = req.session_id
@@ -1783,8 +1943,7 @@ async def ch_scan(req: CHScanRequest):
         )
 
     import features.feature_6.core as _f6
-    # Patch wrong model name in the core module (can't modify core.py directly)
-    _f6.GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+    _f6.GEMINI_MODELS = list(_ROUTER_GEMINI_MODELS)
 
     if not os.path.isdir(folder):
         raise HTTPException(status_code=400, detail=f"Folder not found: {folder}")
@@ -1898,6 +2057,30 @@ async def ch_run(req: CHRunRequest):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+async def _read_original_file_for_diff(agent: ALOAAgent, fix_file: str) -> str:
+    """Safely read pre-patch file contents from paired companion or local workspace."""
+    if getattr(agent, "is_remote", False) and getattr(agent, "paired_session_id", None):
+        res = await device_manager.dispatch_action(
+            agent.paired_session_id,
+            "CODE_HEALER_READ_FILE",
+            {"folder": agent.folder_path, "file_path": fix_file},
+            timeout_sec=15,
+        )
+        if res.get("success"):
+            return res.get("result", {}).get("content", "")
+        return agent.preloaded_contents.get(fix_file, "")
+
+    from aloa_agent.actions import is_safe_path
+    fix_path = os.path.abspath(os.path.join(agent.folder_path, os.path.normpath(fix_file)))
+    if is_safe_path(agent.folder_path, fix_path) and os.path.isfile(fix_path):
+        try:
+            with open(fix_path, "r", encoding="utf-8", errors="ignore") as f:
+                return f.read()
+        except Exception:
+            pass
+    return ""
+
+
 @app.post("/api/code-healer/fix")
 async def ch_fix(req: CHFixRequest):
     """Ask AI to fix the error, stream progress, return fix + diff."""
@@ -1918,35 +2101,20 @@ Use the FIX_FILE and FIXED_CODE format."""
 
         try:
             response = await loop.run_in_executor(None, agent.send_message, prompt, 'fix')
+            if isinstance(response, str) and response.startswith("AI ERROR:"):
+                yield sse({"type": "error", "message": response})
+                return
             yield sse({"type": "step", "message": "Parsing fix...", "detail": "Extracting changes"})
 
             fix_file, fixed_code = agent.parse_fix_from_response(response or "")
 
             if not fix_file or not fixed_code:
-                yield sse({"type": "no_fix", "message": "AI explained the issue but couldn't generate a fix.",
+                yield sse({"type": "no_fix", "message": "AI explained the issue but couldn't extract a valid file patch.",
                            "explanation": response})
                 return
 
-            # Read original file for diff (dispatched to companion if remote)
-            original_code = ""
-            if getattr(agent, "is_remote", False) and agent.paired_session_id:
-                res = await device_manager.dispatch_action(
-                    agent.paired_session_id,
-                    "CODE_HEALER_READ_FILE",
-                    {"folder": agent.folder_path, "file_path": fix_file},
-                    timeout_sec=15
-                )
-                if res.get("success"):
-                    original_code = res.get("result", {}).get("content", "")
-            else:
-                fix_path = os.path.join(agent.folder_path, fix_file)
-                if os.path.isfile(fix_path):
-                    try:
-                        with open(fix_path, 'r', encoding='utf-8', errors='ignore') as f:
-                            original_code = f.read()
-                    except Exception:
-                        pass
-
+            # Read original file for diff (dispatched to companion if remote, traversal-checked if local)
+            original_code = await _read_original_file_for_diff(agent, fix_file)
             diff = _compute_diff(original_code, fixed_code, fix_file)
 
             # Extract explanation (text before FIX_FILE:)
@@ -1992,6 +2160,7 @@ async def ch_apply(req: CHApplyRequest):
             raise HTTPException(status_code=400, detail=res.get("error", "Failed to apply fix on companion device."))
         result = res.get("result", {})
         backup_file = result.get("backup_file", (agent.last_fix_file or "") + ".bak")
+        agent.update_file_content(agent.last_fix_file, agent.last_fix_code)
         return {
             "success": True,
             "message": result.get("message", "Fix applied successfully"),
@@ -2024,14 +2193,26 @@ async def ch_apply(req: CHApplyRequest):
 
 @app.post("/api/code-healer/chat")
 async def ch_chat(req: CHChatRequest):
-    """Send a chat message to the AI agent about the project."""
+    """Send a chat message to the AI agent about the project (auto-parses diff if fix proposed)."""
     agent = _ch_agents.get(req.session_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Session not found.")
 
     loop = asyncio.get_event_loop()
     reply = await loop.run_in_executor(None, agent.send_message, req.message, 'chat')
-    return {"reply": reply}
+    fix_file, fixed_code = agent.parse_fix_from_response(reply or "")
+    if fix_file and fixed_code:
+        original_code = await _read_original_file_for_diff(agent, fix_file)
+        diff = _compute_diff(original_code, fixed_code, fix_file)
+        explanation = (reply or "").split("FIX_FILE:")[0].strip()
+        return {
+            "reply": reply,
+            "fix_ready": True,
+            "fix_file": fix_file,
+            "explanation": explanation,
+            "diff": diff,
+        }
+    return {"reply": reply, "fix_ready": False}
 
 
 @app.post("/api/code-healer/update-run-command")
@@ -2094,11 +2275,11 @@ async def resume_load_profile(filename: str):
 @app.post("/api/resume/save")
 async def resume_save_profile(req: ResumeSaveRequest):
     """Save a resume profile to disk."""
-    if ".." in req.filename or "/" in req.filename or "\\" in req.filename:
+    if req.filename and (".." in req.filename or "/" in req.filename or "\\" in req.filename):
         raise HTTPException(status_code=400, detail="Invalid profile filename: path traversal not allowed.")
     try:
         path = save_profile(req.profile, req.filename)
-        return {"success": True, "path": str(path)}
+        return {"success": True, "path": str(path), "filename": os.path.basename(str(path))}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -2151,32 +2332,1365 @@ async def resume_ats_analyze(req: ATSAnalyzeRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class ResumePdfImportRequest(BaseModel):
+    filename: str = "linkedin.pdf"
+    content_b64: str
+
+
+@app.post("/api/resume/import-pdf")
+async def resume_import_pdf(req: ResumePdfImportRequest):
+    """Extract text from an uploaded LinkedIn/resume PDF and structure it with AI."""
+    import base64
+    try:
+        raw_bytes = base64.b64decode(req.content_b64 or "", validate=False)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 PDF payload.")
+    if not raw_bytes or len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="PDF must be non-empty and under 10 MB.")
+    if not raw_bytes.lstrip().startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="Uploaded file is not a valid PDF.")
+
+    tmp_pdf_path = None
+    loop = asyncio.get_event_loop()
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+            tf.write(raw_bytes)
+            tmp_pdf_path = tf.name
+
+        raw_text = await loop.run_in_executor(None, extract_text_from_pdf, tmp_pdf_path)
+        if not raw_text or len(raw_text.strip()) < 20:
+            raise HTTPException(
+                status_code=422,
+                detail="Could not extract readable text from this PDF. Ensure PyPDF2/pdfminer is installed or use AI Brain Dump."
+            )
+
+        profile = await loop.run_in_executor(None, extract_profile_from_text, raw_text)
+        if profile is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Extracted PDF text, but AI could not structure it. Try AI Brain Dump or retry."
+            )
+        return {"profile": profile, "chars_extracted": len(raw_text), "raw_text": raw_text[:4000]}
+    finally:
+        if tmp_pdf_path and os.path.exists(tmp_pdf_path):
+            try:
+                os.remove(tmp_pdf_path)
+            except Exception:
+                pass
+
+
 @app.post("/api/resume/render")
 async def resume_render(req: ResumeRenderRequest):
     """Render a resume profile as HTML using the specified template."""
     html = generate_resume_html(req.profile, req.template_name)
     return {"html": html, "template": req.template_name}
 
+
+@app.post("/api/resume/export-pdf")
+async def resume_export_pdf(req: ResumeRenderRequest):
+    """Render resume HTML and attempt server-side PDF conversion via weasyprint/pdfkit."""
+    import shutil as _shutil
+    loop = asyncio.get_event_loop()
+    html = await loop.run_in_executor(None, generate_resume_html, req.profile, req.template_name)
+    tmp_dir = tempfile.mkdtemp(prefix="aloa_pdf_")
+    try:
+        html_path = os.path.join(tmp_dir, f"resume_{secrets.token_hex(6)}.html")
+        with open(html_path, "w", encoding="utf-8") as f:
+            f.write(html)
+        ok, pdf_or_msg = await loop.run_in_executor(None, try_convert_to_pdf, html_path)
+        if ok and os.path.isfile(pdf_or_msg):
+            import base64
+            with open(pdf_or_msg, "rb") as pf:
+                b64 = base64.b64encode(pf.read()).decode("ascii")
+            return {"pdf_available": True, "pdf_b64": b64}
+        return {"pdf_available": False, "message": pdf_or_msg}
+    finally:
+        _shutil.rmtree(tmp_dir, ignore_errors=True)
+
 # ══════════════════════════════════════════════════════════════════
 # FEATURE 10 — ALOA RADAR API
 # ══════════════════════════════════════════════════════════════════
 from features.feature_10.core import (
     build_brief as radar_build_brief,
+    load_watchlist as radar_load_watchlist,
+    save_watchlist as radar_save_watchlist,
+    load_cache as radar_load_cache,
+    normalize_watchlist as radar_normalize_watchlist,
+    watchlist_fingerprint as radar_watchlist_fingerprint,
+    extract_pdf_text as radar_extract_pdf_text,
+    profile_to_resume_text as radar_profile_to_resume_text,
+    extract_watchlist_from_resume as radar_extract_watchlist_from_resume,
+    explain_radar_item as radar_explain_radar_item,
     DEFAULT_WATCHLIST as RADAR_DEFAULT_WATCHLIST,
-    WATCHLIST_PATH as RADAR_WATCHLIST_PATH
+    WATCHLIST_PATH as RADAR_WATCHLIST_PATH,
 )
+
+
+class RadarWatchlistPayload(BaseModel):
+    user_name: str = ""
+    current_role: str = ""
+    target_companies: list[str] = []
+    tech_stack: list[str] = ["Python", "JavaScript"]
+    keywords: list[str] = []
+    subreddits: list[str] = ["programming", "Python", "webdev"]
+    packages: list[str] = []
+    npm_packages: list[str] = []
+    resume_text: str = ""
+
+
+class RadarResumeExtractRequest(BaseModel):
+    pdf_b64: Optional[str] = None
+    filename: str = "resume.pdf"
+    resume_text: Optional[str] = None
+    profile_filename: Optional[str] = None
+    auto_save: bool = True
+
+
+class RadarBriefRequest(BaseModel):
+    watchlist: Optional[RadarWatchlistPayload] = None
+    force_refresh: bool = False
+    save_watchlist: bool = True
+
+
+class RadarAskRequest(BaseModel):
+    title: str
+    source_type: str = "news"
+    url: str = ""
+    watchlist: Optional[RadarWatchlistPayload] = None
+
+
+def _get_current_radar_watchlist() -> dict:
+    loaded = radar_load_watchlist()
+    if loaded is not None:
+        return loaded
+    return radar_normalize_watchlist(RADAR_DEFAULT_WATCHLIST)
+
+
+@app.get("/api/radar/watchlist")
+async def get_radar_watchlist():
+    """Return saved ALOA Radar developer watchlist, resume status, and today's cache state."""
+    wl = _get_current_radar_watchlist()
+    cached = radar_load_cache()
+    fp = radar_watchlist_fingerprint(wl)
+    cache_fresh = bool(cached and (cached.get("watchlist_hash") is None or cached.get("watchlist_hash") == fp))
+    return {
+        "watchlist": wl,
+        "has_resume": bool((wl.get("resume_text") or "").strip()),
+        "resume_chars": len((wl.get("resume_text") or "").strip()),
+        "cache_available": cache_fresh,
+        "cached_at": cached.get("cached_at") if cache_fresh else None,
+    }
+
+
+@app.put("/api/radar/watchlist")
+@app.post("/api/radar/watchlist")
+async def update_radar_watchlist(req: RadarWatchlistPayload):
+    """Persist personalized ALOA Radar watchlist and optional resume text."""
+    saved = radar_save_watchlist(req.model_dump())
+    return {"success": True, "watchlist": saved}
+
+
+@app.post("/api/radar/extract-from-resume")
+async def radar_extract_from_resume(req: RadarResumeExtractRequest):
+    """Extract tech stack, role, field keywords, and tracked packages from a PDF, pasted resume, or Feature 9 profile."""
+    import base64
+    loop = asyncio.get_event_loop()
+    resume_text = ""
+    seeded_existing = _get_current_radar_watchlist()
+
+    if req.profile_filename:
+        try:
+            prof = await loop.run_in_executor(None, load_profile, req.profile_filename)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Selected Resume Engine profile was not found.")
+        resume_text = radar_profile_to_resume_text(prof)
+        p_info = prof.get("personal") or {}
+        prof_skills = [
+            s.get("name", "") if isinstance(s, dict) else str(s)
+            for s in (prof.get("skills") or [])
+        ]
+        seeded_existing = {
+            **seeded_existing,
+            "user_name": p_info.get("full_name") or seeded_existing.get("user_name", ""),
+            "current_role": p_info.get("title") or seeded_existing.get("current_role", ""),
+            "tech_stack": [x for x in prof_skills if x] or seeded_existing.get("tech_stack", []),
+        }
+    elif req.pdf_b64:
+        try:
+            raw_bytes = base64.b64decode(req.pdf_b64, validate=False)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid base64 PDF payload.")
+        if not raw_bytes or len(raw_bytes) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="PDF must be non-empty and under 10 MB.")
+        if not raw_bytes.lstrip().startswith(b"%PDF"):
+            raise HTTPException(status_code=400, detail="Uploaded file is not a valid PDF.")
+
+        tmp_pdf_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                tf.write(raw_bytes)
+                tmp_pdf_path = tf.name
+            resume_text = await loop.run_in_executor(None, radar_extract_pdf_text, tmp_pdf_path, 5000)
+        finally:
+            if tmp_pdf_path and os.path.exists(tmp_pdf_path):
+                try:
+                    os.remove(tmp_pdf_path)
+                except Exception:
+                    pass
+        if not resume_text or len(resume_text.strip()) < 20:
+            raise HTTPException(
+                status_code=422,
+                detail="Could not extract readable text from PDF. Paste resume text or upload a text-based PDF."
+            )
+    else:
+        resume_text = (req.resume_text or "").strip()[:15000]
+
+    if len(resume_text.strip()) < 20:
+        raise HTTPException(status_code=400, detail="Please provide at least 20 characters of resume text, upload a PDF, or pick a saved profile.")
+
+    extracted = await loop.run_in_executor(
+        None,
+        radar_extract_watchlist_from_resume,
+        resume_text,
+        seeded_existing,
+    )
+    field_summary = extracted.pop("field_summary", "")
+    clean_wl = radar_normalize_watchlist(extracted)
+    if req.auto_save:
+        clean_wl = radar_save_watchlist(clean_wl)
+
+    return {
+        "success": True,
+        "watchlist": clean_wl,
+        "field_summary": field_summary,
+        "resume_chars": len(clean_wl.get("resume_text", "")),
+    }
+
 
 @app.get("/api/radar/brief")
 async def get_radar_brief(force_refresh: bool = False):
-    """Return tech trend intelligence brief from HN, Dev.to, GitHub, Reddit, and Groq."""
+    """Return tech trend intelligence brief from HN, Dev.to, GitHub, Google News, PyPI, npm, and AI."""
     loop = asyncio.get_event_loop()
-    watchlist = RADAR_DEFAULT_WATCHLIST.copy()
-    if os.path.exists(RADAR_WATCHLIST_PATH):
-        try:
-            with open(RADAR_WATCHLIST_PATH, "r", encoding="utf-8") as f:
-                watchlist.update(json.load(f))
-        except Exception:
-            pass
-
+    watchlist = _get_current_radar_watchlist()
     brief = await loop.run_in_executor(None, radar_build_brief, watchlist, force_refresh)
     return brief or {"error": True, "message": "Could not build radar brief."}
+
+
+@app.post("/api/radar/brief")
+async def post_radar_brief(req: Optional[RadarBriefRequest] = None):
+    """Save optional watchlist overrides and generate/return personalized ALOA Radar intelligence brief."""
+    loop = asyncio.get_event_loop()
+    if req and req.watchlist is not None:
+        wl_dict = req.watchlist.model_dump()
+        watchlist = radar_save_watchlist(wl_dict) if req.save_watchlist else radar_normalize_watchlist(wl_dict)
+    else:
+        watchlist = _get_current_radar_watchlist()
+
+    force = req.force_refresh if req else False
+    brief = await loop.run_in_executor(None, radar_build_brief, watchlist, force)
+    if not brief:
+        raise HTTPException(status_code=502, detail="Could not build radar intelligence brief.")
+    return {"brief": brief, "watchlist": watchlist}
+
+
+@app.post("/api/radar/ask")
+async def radar_ask_item(req: RadarAskRequest):
+    """Explain why a specific headline, repo, or release matters for the user's stack and field."""
+    title = (req.title or "").strip()
+    if len(title) < 3:
+        raise HTTPException(status_code=400, detail="Headline or package title is required.")
+    wl = radar_normalize_watchlist(req.watchlist.model_dump()) if req.watchlist else _get_current_radar_watchlist()
+    loop = asyncio.get_event_loop()
+    explanation = await loop.run_in_executor(
+        None,
+        radar_explain_radar_item,
+        title,
+        req.source_type,
+        req.url,
+        wl,
+    )
+    return {"explanation": explanation}
+
+
+# ══════════════════════════════════════════════════════════════════
+# FEATURE 5 — EXAM PILOT AUTOPILOT API
+# ══════════════════════════════════════════════════════════════════
+
+class ExamPilotStartRequest(BaseModel):
+    session_id: Optional[str] = None
+    countdown_sec: int = 10
+    step_delay_sec: float = 2.5
+    auto_click: bool = True
+    auto_next: bool = True
+
+
+class ExamPilotSessionRequest(BaseModel):
+    session_id: Optional[str] = None
+
+
+class ExamPilotSolveOnceRequest(BaseModel):
+    session_id: Optional[str] = None
+    auto_click: bool = False
+    auto_next: bool = False
+
+
+class ExamPilotTextRequest(BaseModel):
+    text: str
+
+
+class ExamPilotSolveScreenRequest(BaseModel):
+    agent_id: Optional[str] = None
+    image_b64: Optional[str] = None
+    image_mime: str = "image/jpeg"
+    ocr_text: Optional[str] = None
+
+
+@app.post("/api/exam-pilot/start")
+async def exam_pilot_start(req: ExamPilotStartRequest):
+    """Start Exam Pilot auto-tick & auto-next loop (paired companion or local Windows)."""
+    if req.session_id and device_manager.get_agent_for_session(req.session_id):
+        res = await device_manager.dispatch_action(req.session_id, "EXAM_PILOT_START", {
+            "countdown_sec": req.countdown_sec,
+            "step_delay_sec": req.step_delay_sec,
+            "auto_click": req.auto_click,
+            "auto_next": req.auto_next,
+        }, timeout_sec=60)
+        if res.get("success"):
+            return res.get("result", {})
+        raise HTTPException(status_code=400, detail=res.get("error", "Failed to start Exam Pilot on laptop."))
+
+    if sys.platform != "win32" or is_cloud_environment():
+        raise HTTPException(
+            status_code=403,
+            detail="Connect your ALOA Windows Companion Agent to run screen autopilot from cloud."
+        )
+
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(
+        None,
+        handle_exam_pilot_start,
+        {
+            "countdown_sec": req.countdown_sec,
+            "step_delay_sec": req.step_delay_sec,
+            "auto_click": req.auto_click,
+            "auto_next": req.auto_next,
+        },
+    )
+
+
+@app.post("/api/exam-pilot/stop")
+async def exam_pilot_stop(req: Optional[ExamPilotSessionRequest] = None):
+    """Stop Exam Pilot autopilot loop."""
+    sid = req.session_id if req else None
+    if sid and device_manager.get_agent_for_session(sid):
+        res = await device_manager.dispatch_action(sid, "EXAM_PILOT_STOP", {}, timeout_sec=15)
+        if res.get("success"):
+            return res.get("result", {})
+        raise HTTPException(status_code=400, detail=res.get("error", "Failed to stop Exam Pilot."))
+
+    if sys.platform != "win32" or is_cloud_environment():
+        raise HTTPException(status_code=403, detail="Companion agent required in cloud mode.")
+
+    return handle_exam_pilot_stop({})
+
+
+@app.get("/api/exam-pilot/status")
+async def exam_pilot_status(session_id: Optional[str] = None):
+    """Fetch live Exam Pilot loop status, solved count, latest answer, and activity logs."""
+    if session_id and device_manager.get_agent_for_session(session_id):
+        res = await device_manager.dispatch_action(session_id, "EXAM_PILOT_STATUS", {}, timeout_sec=10)
+        if res.get("success"):
+            return {**res.get("result", {}), "is_remote_agent": True}
+        return {"success": False, "error": res.get("error", "Status unavailable"), "is_remote_agent": True}
+
+    if sys.platform != "win32" or is_cloud_environment():
+        return {
+            "success": True,
+            "is_remote_agent": False,
+            "cloud_unpaired": True,
+            "status": {
+                "running": False,
+                "phase": "idle",
+                "countdown_remaining": 0,
+                "solved_count": 0,
+                "latest_answer": None,
+                "logs": ["Pair your Windows Companion Agent or run ALOA locally to enable Exam Pilot."],
+                "last_error": None,
+            },
+        }
+
+    return {**handle_exam_pilot_status({}), "is_remote_agent": False}
+
+
+@app.post("/api/exam-pilot/solve-once")
+async def exam_pilot_solve_once(req: Optional[ExamPilotSolveOnceRequest] = None):
+    """Run one capture -> OCR -> AI solve pass (with optional tick/next)."""
+    sid = req.session_id if req else None
+    payload = {
+        "auto_click": req.auto_click if req else False,
+        "auto_next": req.auto_next if req else False,
+    }
+    if sid and device_manager.get_agent_for_session(sid):
+        res = await device_manager.dispatch_action(sid, "EXAM_PILOT_SOLVE_ONCE", payload, timeout_sec=30)
+        if res.get("success"):
+            return res.get("result", {})
+        raise HTTPException(status_code=400, detail=res.get("error", "Solve failed on companion agent."))
+
+    if sys.platform != "win32" or is_cloud_environment():
+        raise HTTPException(status_code=403, detail="Companion agent required in cloud mode.")
+
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, handle_exam_pilot_solve_once, payload)
+
+
+@app.post("/api/exam-pilot/solve-text")
+async def exam_pilot_solve_text(req: ExamPilotTextRequest):
+    """Direct text/OCR MCQ solver endpoint via Feature 5 AI router."""
+    txt = (req.text or "").strip()
+    if len(txt) < 5:
+        raise HTTPException(status_code=400, detail="Quiz text is too short.")
+
+    prompt = (
+        "You are an expert Quiz & MCQ Solver.\n"
+        f'TEXT: "{txt}"\n'
+        'FORMAT (Strict JSON only, no markdown): '
+        '{"has_mcq": true, "correct_option_text": "Exact option text", "option_letter": "A", "confidence": "High", "reason": "1 concise sentence"}'
+    )
+    loop = asyncio.get_event_loop()
+    try:
+        raw = await loop.run_in_executor(
+            None,
+            lambda: _router_call_feature(
+                "feature_5",
+                prompt,
+                temperature=0.1,
+                max_tokens=700,
+                timeout=30,
+                title="ALOA Exam Pilot",
+            ),
+        )
+        clean = raw.replace("```json", "").replace("```", "").strip()
+        m = re.search(r"\{.*\}", clean, re.DOTALL)
+        if m:
+            clean = m.group(0)
+        parsed = json.loads(clean)
+        return {"success": True, "answer": parsed}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@app.post("/api/exam-pilot/solve-screen")
+async def exam_pilot_solve_screen(req: ExamPilotSolveScreenRequest):
+    """
+    Cloud Vision & OCR fallback proxy used by the paired ALOA Windows Companion Agent
+    so deployed end-user laptops never need local Gemini/Groq API keys.
+    """
+    import base64
+    from features.feature_5 import core as f5_core
+
+    if is_cloud_environment():
+        if not req.agent_id or req.agent_id not in device_manager.active_agents:
+            raise HTTPException(
+                status_code=403,
+                detail="Active ALOA Companion Agent registration required to solve screenshots in cloud mode.",
+            )
+
+    allowed_mimes = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
+    mime = (req.image_mime or "image/jpeg").lower().strip()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    if mime not in allowed_mimes:
+        raise HTTPException(status_code=400, detail="Unsupported screenshot MIME type.")
+
+    img_bytes = None
+    if req.image_b64:
+        try:
+            img_bytes = base64.b64decode(req.image_b64, validate=True)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid base64 image payload.")
+        if len(img_bytes) > 4 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Screenshot payload exceeds 4 MB limit.")
+
+    loop = asyncio.get_event_loop()
+    result = None
+    if img_bytes:
+        result = await loop.run_in_executor(
+            None,
+            lambda: f5_core.analyze_screen_with_vision(img_bytes, mime_type=mime),
+        )
+
+    if (result is None or "error" in result) and req.ocr_text and len(req.ocr_text.strip()) >= 6:
+        result = await loop.run_in_executor(None, lambda: f5_core.get_ai_answer(req.ocr_text))
+
+    if result is None:
+        raise HTTPException(status_code=400, detail="Either image_b64 or ocr_text is required.")
+
+    if "error" in result:
+        return {"success": False, "error": result["error"]}
+    return {"success": True, "answer": result}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# FEATURE 8 — AUTO DEPLOYER
+# ══════════════════════════════════════════════════════════════════════════
+
+from typing import List as _List, Dict as _Dict, Any as _Any
+from features.feature_8.core import (
+    detect_deployment_plan,
+    init_and_push_to_github,
+    deploy_to_vercel,
+    deploy_to_render,
+    poll_vercel_deployment,
+    get_vercel_deploy_logs,
+    poll_render_deploy,
+    validate_github_pat,
+    validate_render_key,
+    validate_vercel_token,
+    get_github_repo_info,
+    clone_github_repo_to_workspace,
+    scan_frontend_backend_url_targets,
+    inject_backend_url_into_frontend,
+    ask_deployment_ai,
+    generate_render_yaml,
+    generate_vercel_json,
+    parse_env_file,
+    mask_token,
+    DeploymentPlan as _F8Plan,
+)
+
+_DEPLOY_WS_ROOT = os.path.join(tempfile.gettempdir(), "aloa_deploy_workspaces")
+_DEPLOY_WS_ID_RE = re.compile(r"^[a-f0-9]{16,64}$")
+_DEPLOY_SECRET_KEYS = ("key", "token", "secret", "password", "pass", "api", "auth", "jwt", "db_url", "dsn")
+
+
+def _extract_safe_env_vars(env_vars: dict) -> dict:
+    """Filter out credential/secret keys before returning project metadata to the browser."""
+    return {
+        k: v for k, v in (env_vars or {}).items()
+        if not any(pat in k.lower() for pat in _DEPLOY_SECRET_KEYS)
+    }
+
+
+def _get_deploy_workspace_dir(workspace_id: str) -> str:
+    """Resolve and verify an isolated Auto-Deployer temp workspace path."""
+    ws_id = (workspace_id or "").strip().lower()
+    if not _DEPLOY_WS_ID_RE.match(ws_id):
+        raise HTTPException(status_code=400, detail="Invalid workspace_id.")
+    os.makedirs(_DEPLOY_WS_ROOT, exist_ok=True)
+    root_real = os.path.realpath(_DEPLOY_WS_ROOT)
+    target = os.path.realpath(os.path.join(root_real, ws_id))
+    if os.path.commonpath([root_real, target]) != root_real or target == root_real:
+        raise HTTPException(status_code=400, detail="Workspace path validation failed.")
+    return target
+
+
+def _write_bundled_files_to_workspace(files: list, project_name: str = "") -> tuple[str, str]:
+    """Save uploaded or Companion-bundled base64 source files into an isolated temp workspace."""
+    import base64
+    from features.feature_6.core import SKIP_DIRS as _F6_SKIP
+
+    ws_id = secrets.token_hex(16)
+    ws_dir = _get_deploy_workspace_dir(ws_id)
+    if project_name:
+        safe_sub = re.sub(r"[^a-zA-Z0-9._-]", "-", project_name).strip(".-") or "project"
+        root_target = os.path.join(ws_dir, safe_sub)
+    else:
+        root_target = os.path.join(ws_dir, "project")
+    os.makedirs(root_target, exist_ok=True)
+    root_real = os.path.realpath(root_target)
+
+    total_bytes = 0
+    max_bytes = 25 * 1024 * 1024  # 25 MB upload guardrail
+
+    for item in files:
+        rel = (item.get("path") if isinstance(item, dict) else getattr(item, "path", "") or "").replace("\\", "/").lstrip("/")
+        b64 = item.get("content_b64") if isinstance(item, dict) else getattr(item, "content_b64", "")
+        if not rel or ".." in rel.split("/"):
+            continue
+        first_seg = rel.split("/")[0]
+        if first_seg in _F6_SKIP or first_seg in (".git", "node_modules", ".next", "dist", "build", "__pycache__", "venv", ".venv"):
+            continue
+        if rel.split("/")[-1] in (".env", ".env.local"):
+            # Skip uploading user's private local .env secrets onto server workspace by default
+            continue
+        dest = os.path.realpath(os.path.join(root_real, rel))
+        try:
+            if os.path.commonpath([root_real, dest]) != root_real:
+                continue
+        except Exception:
+            continue
+        try:
+            raw = base64.b64decode(b64 or "", validate=False)
+        except Exception:
+            continue
+        total_bytes += len(raw)
+        if total_bytes > max_bytes:
+            raise HTTPException(status_code=413, detail="Uploaded workspace exceeds 25 MB limit.")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(raw)
+
+    return ws_id, root_real
+
+
+def _find_workspace_project_dir(ws_id: str) -> str:
+    """Locate the inner project directory inside an isolated workspace container."""
+    ws_dir = _get_deploy_workspace_dir(ws_id)
+    if not os.path.isdir(ws_dir):
+        raise HTTPException(status_code=404, detail="Workspace not found or expired.")
+    entries = [os.path.join(ws_dir, d) for d in os.listdir(ws_dir) if os.path.isdir(os.path.join(ws_dir, d))]
+    return entries[0] if len(entries) == 1 else ws_dir
+
+
+def _build_deploy_detect_payload(folder_abs: str, workspace_id: str = "", source_kind: str = "local") -> dict:
+    """Build standardized detection metadata for Auto-Deployer UI."""
+    plan = detect_deployment_plan(folder_abs)
+    env_vars = parse_env_file(folder_abs)
+    safe_env = _extract_safe_env_vars(env_vars)
+
+    fe_dir = (
+        os.path.join(folder_abs, plan.frontend_path)
+        if plan.is_fullstack and plan.frontend_path
+        else folder_abs
+    )
+    url_targets = scan_frontend_backend_url_targets(fe_dir)
+
+    source_count = 0
+    try:
+        source_count = len(scan_source_files(folder_abs))
+    except Exception:
+        pass
+
+    return {
+        "workspace_id": workspace_id,
+        "source_kind": source_kind,
+        "framework": plan.framework,
+        "framework_display": plan.framework_display,
+        "deploy_target": plan.deploy_target,
+        "build_command": plan.build_command,
+        "start_command": plan.start_command,
+        "project_name": plan.project_name,
+        "is_fullstack": plan.is_fullstack,
+        "frontend_path": plan.frontend_path,
+        "backend_path": plan.backend_path,
+        "env_vars": safe_env,
+        "env_var_keys": list(env_vars.keys()),
+        "url_targets": url_targets,
+        "source_file_count": source_count,
+    }
+
+
+async def _materialize_deploy_source(
+    folder_path: str = "",
+    workspace_id: str = "",
+    github_repo_url: str = "",
+    github_pat: str = "",
+    session_id: str = "",
+) -> tuple[str, str, str]:
+    """
+    Resolve deployable folder across all supported modes:
+      1. Uploaded/managed `workspace_id` -> safe server temp dir
+      2. Paired Companion `session_id` + `folder_path` -> bundles laptop files via WS into temp dir
+      3. Validated `github_repo_url` -> shallow-clones repo into temp dir
+      4. Local desktop `folder_path` -> blocked with 403 in cloud mode!
+    Returns `(abs_folder, resolved_workspace_id, source_kind)`.
+    """
+    loop = asyncio.get_event_loop()
+
+    if workspace_id:
+        return _find_workspace_project_dir(workspace_id), workspace_id, "workspace"
+
+    clean_folder = (folder_path or "").strip()
+    if clean_folder and session_id:
+        agent_info = device_manager.get_agent_for_session(session_id)
+        if agent_info:
+            res = await device_manager.dispatch_action(
+                session_id,
+                "AUTO_DEPLOY_SCAN",
+                {"folder": clean_folder, "bundle_files": True},
+                timeout_sec=60,
+            )
+            if not res.get("success"):
+                raise HTTPException(status_code=400, detail=res.get("error", "Failed reading folder from Companion laptop."))
+            data = res.get("result", {})
+            proj_name = data.get("project_name") or os.path.basename(clean_folder.rstrip("\\/")) or "project"
+            ws_id, root_real = await loop.run_in_executor(
+                None, _write_bundled_files_to_workspace, data.get("files", []), proj_name
+            )
+            return root_real, ws_id, "companion"
+
+    clean_repo = (github_repo_url or "").strip()
+    if clean_repo:
+        if not GITHUB_REPO_REGEX.match(clean_repo):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid GitHub repository URL. Must match https://github.com/owner/repo format.",
+            )
+        ws_id = secrets.token_hex(16)
+        ws_dir = _get_deploy_workspace_dir(ws_id)
+        repo_name = clean_repo.rstrip("/").split("/")[-1].replace(".git", "")
+        dest_dir = os.path.join(ws_dir, repo_name)
+        ok, msg = await loop.run_in_executor(None, clone_github_repo_to_workspace, clean_repo, github_pat, dest_dir)
+        if not ok:
+            raise HTTPException(status_code=400, detail=f"Could not clone repository: {msg}")
+        return os.path.realpath(dest_dir), ws_id, "github"
+
+    if not clean_folder:
+        raise HTTPException(status_code=400, detail="Provide a project folder, uploaded workspace, or GitHub URL.")
+
+    if is_cloud_environment():
+        raise HTTPException(
+            status_code=403,
+            detail="Direct local folder access is disabled on cloud deployments without a paired ALOA Companion Agent. Upload the folder or paste your GitHub repo URL.",
+        )
+
+    if not os.path.isdir(clean_folder):
+        raise HTTPException(status_code=400, detail=f"Folder not found: {clean_folder}")
+
+    return os.path.realpath(os.path.abspath(clean_folder)), "", "local"
+
+
+class AutoDeployTokenCheckRequest(BaseModel):
+    github_pat: str = ""
+    render_api_key: str = ""
+    vercel_token: str = ""
+
+
+class UploadedWorkspaceFile(BaseModel):
+    path: str
+    content_b64: str
+
+
+class AutoDeployUploadRequest(BaseModel):
+    project_name: str = "project"
+    files: _List[UploadedWorkspaceFile]
+
+
+class AutoDeployDetectRequest(BaseModel):
+    folder_path: str = ""
+    workspace_id: str = ""
+    github_repo_url: str = ""
+    github_pat: str = ""
+    session_id: str = ""
+
+
+class AutoDeployWiringPreviewRequest(BaseModel):
+    folder_path: str = ""
+    workspace_id: str = ""
+    github_repo_url: str = ""
+    github_pat: str = ""
+    session_id: str = ""
+    backend_url: str
+    env_key: str = "NEXT_PUBLIC_API_URL"
+
+
+class AutoDeployRequest(BaseModel):
+    folder_path: str = ""
+    workspace_id: str = ""
+    github_repo_url: str = ""
+    session_id: str = ""
+    github_pat: str = ""
+    vercel_token: str = ""
+    render_api_key: str = ""
+    repo_name: str = ""
+    is_private: bool = False
+    override_target: str = ""       # "vercel", "render", "both"
+    override_build_cmd: str = ""
+    override_start_cmd: str = ""
+    env_vars: dict = {}
+    root_dir: str = ""
+    inject_backend_url: str = ""
+    backend_env_url_key: str = "NEXT_PUBLIC_API_URL"
+    patch_localhost: bool = True
+    push_github_before_deploy: bool = True
+
+
+class AutoDeployFullstackRequest(BaseModel):
+    """Full-stack orchestrator: supports monorepo OR separate backend + frontend sources."""
+    # Single monorepo fields (optional if separate sources given)
+    folder_path: str = ""
+    workspace_id: str = ""
+    github_repo_url: str = ""
+    # Separate Backend source (recommended workflow)
+    backend_folder_path: str = ""
+    backend_workspace_id: str = ""
+    backend_github_url: str = ""
+    backend_repo_name: str = ""
+    backend_build_cmd: str = ""
+    backend_start_cmd: str = ""
+    # Separate Frontend source (recommended workflow)
+    frontend_folder_path: str = ""
+    frontend_workspace_id: str = ""
+    frontend_github_url: str = ""
+    frontend_repo_name: str = ""
+    frontend_build_cmd: str = ""
+    # Tokens & Options
+    session_id: str = ""
+    github_pat: str = ""
+    render_api_key: str = ""
+    vercel_token: str = ""
+    backend_env_url_key: str = "NEXT_PUBLIC_API_URL"
+    patch_localhost: bool = True
+    repo_name: str = ""
+    is_private: bool = False
+    env_vars: dict = {}
+
+
+def _sse_event(data: dict) -> str:
+    """Format a dict as an SSE data line."""
+    return f"data: {json.dumps(data)}\n\n"
+
+
+@app.post("/api/auto-deployer/validate-tokens")
+async def auto_deploy_validate_tokens(req: AutoDeployTokenCheckRequest):
+    """Verify provided GitHub, Render, and Vercel tokens against their REST APIs."""
+    loop = asyncio.get_event_loop()
+    tasks = {}
+    if req.github_pat.strip():
+        tasks["github"] = loop.run_in_executor(None, validate_github_pat, req.github_pat)
+    if req.render_api_key.strip():
+        tasks["render"] = loop.run_in_executor(None, validate_render_key, req.render_api_key)
+    if req.vercel_token.strip():
+        tasks["vercel"] = loop.run_in_executor(None, validate_vercel_token, req.vercel_token)
+
+    results = {}
+    if tasks:
+        done = await asyncio.gather(*tasks.values())
+        for k, v in zip(tasks.keys(), done):
+            results[k] = v
+    return results
+
+
+@app.post("/api/auto-deployer/upload-workspace")
+async def auto_deploy_upload_workspace(req: AutoDeployUploadRequest):
+    """Receive browser-selected project files into a temp workspace and return detection metadata."""
+    if not req.files:
+        raise HTTPException(status_code=400, detail="No project files uploaded.")
+    loop = asyncio.get_event_loop()
+    ws_id, root_real = await loop.run_in_executor(
+        None, _write_bundled_files_to_workspace, req.files, req.project_name
+    )
+    return await loop.run_in_executor(None, _build_deploy_detect_payload, root_real, ws_id, "upload")
+
+
+@app.delete("/api/auto-deployer/workspace/{workspace_id}")
+async def auto_deploy_delete_workspace(workspace_id: str):
+    """Delete an uploaded/cloned Auto-Deployer temp workspace."""
+    import shutil as _shutil
+    ws_dir = _get_deploy_workspace_dir(workspace_id)
+    if os.path.isdir(ws_dir):
+        def _rm_ro(func, p, _):
+            import stat as _stat
+            os.chmod(p, _stat.S_IWRITE)
+            func(p)
+        _shutil.rmtree(ws_dir, onerror=_rm_ro)
+    return {"success": True}
+
+
+@app.post("/api/auto-deployer/detect")
+async def auto_deploy_detect(req: AutoDeployDetectRequest):
+    """
+    Analyze any project source (uploaded workspace, Companion folder, GitHub URL, or local path)
+    and return detected stack + safe env keys + frontend URL wiring targets.
+    """
+    abs_path, ws_id, src_kind = await _materialize_deploy_source(
+        folder_path=req.folder_path,
+        workspace_id=req.workspace_id,
+        github_repo_url=req.github_repo_url,
+        github_pat=req.github_pat,
+        session_id=req.session_id,
+    )
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, _build_deploy_detect_payload, abs_path, ws_id, src_kind)
+
+
+@app.post("/api/auto-deployer/preview-wiring")
+async def auto_deploy_preview_wiring(req: AutoDeployWiringPreviewRequest):
+    """Preview which frontend env file and localhost URLs will receive the live Render backend URL."""
+    abs_path, ws_id, _ = await _materialize_deploy_source(
+        folder_path=req.folder_path,
+        workspace_id=req.workspace_id,
+        github_repo_url=req.github_repo_url,
+        github_pat=req.github_pat,
+        session_id=req.session_id,
+    )
+    loop = asyncio.get_event_loop()
+    plan = await loop.run_in_executor(None, detect_deployment_plan, abs_path)
+    fe_dir = os.path.join(abs_path, plan.frontend_path) if plan.is_fullstack and plan.frontend_path else abs_path
+    targets = await loop.run_in_executor(None, scan_frontend_backend_url_targets, fe_dir)
+    return {
+        "workspace_id": ws_id,
+        "backend_url": req.backend_url.strip().rstrip("/"),
+        "env_key": req.env_key or targets["recommended_env_key"],
+        **targets,
+    }
+
+
+async def _poll_render_step(api_key: str, service_id: str, step_idx: int, service_url: str):
+    """Yield live Render status updates briefly without blocking indefinitely."""
+    loop = asyncio.get_event_loop()
+    if not service_id:
+        return
+    final_status = "created"
+    for attempt in range(8):
+        await asyncio.sleep(5)
+        st = await loop.run_in_executor(None, poll_render_deploy, api_key, service_id)
+        final_status = st.get("status", "unknown")
+        if final_status == "live":
+            yield _sse_event({
+                "type": "step", "index": step_idx, "status": "done",
+                "title": "Backend live on Render!", "detail": service_url, "url": service_url,
+            })
+            return
+        if final_status in ("build_failed", "update_failed", "canceled"):
+            advice = await loop.run_in_executor(
+                None, ask_deployment_ai,
+                f"Render deploy failed with status={final_status} for {service_url}. Suggest root causes and fixes concisely."
+            )
+            yield _sse_event({
+                "type": "step", "index": step_idx, "status": "error",
+                "title": f"Render build failed ({final_status})", "detail": advice[:300],
+            })
+            return
+        yield _sse_event({
+            "type": "step", "index": step_idx, "status": "running",
+            "title": f"Render building ({final_status})...", "detail": service_url, "url": service_url,
+        })
+    yield _sse_event({
+        "type": "step", "index": step_idx, "status": "done",
+        "title": f"Render build active ({final_status})",
+        "detail": f"{service_url} (Render completes cold build in background)",
+        "url": service_url,
+    })
+
+
+async def _poll_vercel_step(token: str, deploy_id: str, step_idx: int, fallback_url: str):
+    """Yield live Vercel build state updates until READY/ERROR or timeout, returning `(final_url, error_advice)`."""
+    loop = asyncio.get_event_loop()
+    if not deploy_id:
+        yield ("done", fallback_url, "")
+        return
+    for _ in range(18):
+        await asyncio.sleep(4)
+        st = await loop.run_in_executor(None, poll_vercel_deployment, token, deploy_id)
+        ready = st.get("readyState", "BUILDING")
+        best_url = st.get("url") or fallback_url
+        if ready == "READY":
+            yield ("done", best_url, "")
+            return
+        if ready in ("ERROR", "CANCELED"):
+            logs = await loop.run_in_executor(None, get_vercel_deploy_logs, token, deploy_id, 30)
+            err_msg = st.get("errorMessage") or f"Vercel build {ready}"
+            advice = await loop.run_in_executor(
+                None, ask_deployment_ai,
+                f"Vercel deployment failed: {err_msg}\nRecent logs:\n{logs[-1200:]}\nGive a short actionable fix."
+            )
+            yield ("error", best_url, f"{err_msg}\n\n{advice[:450]}")
+            return
+        yield ("running", best_url, f"State: {ready}")
+    yield ("done", fallback_url, "")
+
+
+@app.post("/api/auto-deployer/deploy")
+async def auto_deploy_stream(req: AutoDeployRequest):
+    """
+    Unified SSE streaming deploy for Frontend (Vercel), Backend (Render), or Monorepo.
+    Supports uploaded workspace, Companion laptop folder, GitHub URL, or local path.
+    """
+    abs_path, resolved_ws, source_kind = await _materialize_deploy_source(
+        folder_path=req.folder_path,
+        workspace_id=req.workspace_id,
+        github_repo_url=req.github_repo_url,
+        github_pat=req.github_pat,
+        session_id=req.session_id,
+    )
+
+    async def stream() -> AsyncGenerator[str, None]:
+        loop = asyncio.get_event_loop()
+
+        yield _sse_event({"type": "step", "index": 0, "status": "running",
+                          "title": "Analyzing project", "detail": "Detecting stack & build config..."})
+
+        plan: _F8Plan = await loop.run_in_executor(None, detect_deployment_plan, abs_path)
+        env_from_file = await loop.run_in_executor(None, parse_env_file, abs_path)
+        if req.override_target:
+            plan.deploy_target = req.override_target
+        if req.override_build_cmd:
+            plan.build_command = req.override_build_cmd
+        if req.override_start_cmd:
+            plan.start_command = req.override_start_cmd
+
+        # Optional backend URL injection before deploy (Sequence 3 single-frontend redeploy or custom wiring)
+        if req.inject_backend_url.strip():
+            fe_dir = os.path.join(abs_path, plan.frontend_path) if plan.is_fullstack and plan.frontend_path else abs_path
+            await loop.run_in_executor(
+                None, inject_backend_url_into_frontend,
+                fe_dir, req.inject_backend_url.strip(), req.backend_env_url_key, req.patch_localhost
+            )
+
+        merged_env = {**env_from_file, **(req.env_vars or {})}
+        if req.inject_backend_url.strip():
+            merged_env[req.backend_env_url_key or "NEXT_PUBLIC_API_URL"] = req.inject_backend_url.strip().rstrip("/")
+        plan.env_vars = merged_env
+
+        repo_name = req.repo_name.strip() or plan.project_name
+        yield _sse_event({"type": "step", "index": 0, "status": "done",
+                          "title": "Project analyzed",
+                          "detail": f"{plan.framework_display} → {plan.deploy_target.upper()}"})
+
+        # Step 2: Push to GitHub if needed (or reuse supplied GitHub URL)
+        github_url = req.github_repo_url.strip()
+        pushed_branch = "main"
+
+        if req.push_github_before_deploy and req.github_pat.strip():
+            yield _sse_event({"type": "step", "index": 1, "status": "running",
+                              "title": "Pushing to GitHub", "detail": f"Syncing '{repo_name}'..."})
+            gh_res = await loop.run_in_executor(
+                None, init_and_push_to_github,
+                abs_path, req.github_pat, repo_name, req.is_private,
+                "Deploy via ALOA Auto-Deployer", github_url
+            )
+            if not gh_res.success:
+                yield _sse_event({"type": "error", "step": "github",
+                                   "message": "GitHub push failed", "detail": gh_res.error})
+                return
+            github_url = gh_res.url
+            pushed_branch = gh_res.branch or "main"
+            yield _sse_event({"type": "step", "index": 1, "status": "done",
+                              "title": "Pushed to GitHub", "detail": github_url, "url": github_url})
+        elif github_url:
+            repo_info = await loop.run_in_executor(None, get_github_repo_info, req.github_pat, github_url)
+            if repo_info.get("success"):
+                pushed_branch = repo_info.get("default_branch", "main")
+            yield _sse_event({"type": "step", "index": 1, "status": "done",
+                              "title": "Using GitHub repository", "detail": github_url, "url": github_url})
+        else:
+            if plan.deploy_target in ("render", "both"):
+                yield _sse_event({"type": "error", "step": "github",
+                                   "message": "GitHub PAT or Repo URL required for Render",
+                                   "detail": "Render pulls source code directly from GitHub."})
+                return
+            yield _sse_event({"type": "step", "index": 1, "status": "done",
+                              "title": "Direct Vercel upload mode", "detail": "Skipping GitHub push (no PAT supplied)"})
+
+        deploy_target = plan.deploy_target
+        vercel_url = ""
+        render_url = ""
+
+        # Step 3: Deploy Render (if target is render or both — backend first!)
+        if deploy_target in ("render", "both"):
+            render_idx = 2
+            yield _sse_event({"type": "step", "index": render_idx, "status": "running",
+                              "title": "Deploying backend to Render",
+                              "detail": f"Creating web service '{repo_name}'..."})
+            render_res = await loop.run_in_executor(
+                None, deploy_to_render,
+                github_url, req.render_api_key, repo_name, plan, pushed_branch, req.root_dir
+            )
+            if not render_res.success:
+                advice = await loop.run_in_executor(
+                    None, ask_deployment_ai,
+                    f"Render creation failed for {plan.framework_display}: {render_res.error}"
+                )
+                yield _sse_event({"type": "step", "index": render_idx, "status": "error",
+                                  "title": "Render deploy failed", "detail": f"{render_res.error}\n\n{advice[:250]}"})
+                if deploy_target == "render":
+                    yield _sse_event({"type": "error", "message": "Render deployment failed", "detail": render_res.error})
+                    return
+            else:
+                render_url = render_res.url
+                async for ev in _poll_render_step(req.render_api_key, render_res.service_id, render_idx, render_url):
+                    yield ev
+
+        # Step 4: Deploy Vercel (if target is vercel or both)
+        if deploy_target in ("vercel", "both"):
+            vercel_idx = 3 if deploy_target == "both" else 2
+            yield _sse_event({"type": "step", "index": vercel_idx, "status": "running",
+                              "title": "Deploying frontend to Vercel",
+                              "detail": "Uploading & triggering production build..."})
+            v_res = await loop.run_in_executor(
+                None, deploy_to_vercel,
+                abs_path, req.vercel_token, repo_name,
+                plan.framework, github_url, merged_env, req.root_dir, req.github_pat, pushed_branch
+            )
+            if not v_res.success:
+                advice = await loop.run_in_executor(
+                    None, ask_deployment_ai,
+                    f"Vercel deploy failed for {plan.framework_display}: {v_res.error}"
+                )
+                yield _sse_event({"type": "step", "index": vercel_idx, "status": "error",
+                                  "title": "Vercel deploy failed", "detail": f"{v_res.error}\n\n{advice[:250]}"})
+                yield _sse_event({"type": "error", "message": "Vercel deployment failed", "detail": v_res.error})
+                return
+
+            vercel_url = v_res.url
+            if v_res.deploy_id:
+                final_state = "done"
+                final_detail = vercel_url
+                async for state, polled_url, msg in _poll_vercel_step(req.vercel_token, v_res.deploy_id, vercel_idx, vercel_url):
+                    vercel_url = polled_url or vercel_url
+                    if state == "running":
+                        yield _sse_event({"type": "step", "index": vercel_idx, "status": "running",
+                                          "title": "Vercel building...", "detail": f"{msg} · {vercel_url}", "url": vercel_url})
+                    elif state == "error":
+                        final_state = "error"
+                        final_detail = msg
+                if final_state == "error":
+                    yield _sse_event({"type": "step", "index": vercel_idx, "status": "error",
+                                      "title": "Vercel build failed", "detail": final_detail})
+                    yield _sse_event({"type": "error", "message": "Vercel build failed", "detail": final_detail})
+                    return
+
+            yield _sse_event({"type": "step", "index": vercel_idx, "status": "done",
+                              "title": "Vercel deployed!", "detail": vercel_url, "url": vercel_url})
+
+        yield _sse_event({
+            "type": "done",
+            "workspace_id": resolved_ws,
+            "github_url": github_url,
+            "vercel_url": vercel_url,
+            "render_url": render_url,
+            "framework": plan.framework_display,
+            "project_name": repo_name,
+        })
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+    )
+
+
+@app.post("/api/auto-deployer/deploy-fullstack")
+async def auto_deploy_fullstack(req: AutoDeployFullstackRequest):
+    """
+    Full-Stack Sequence 3 SSE Pipeline:
+      Supports BOTH separated Backend+Frontend projects AND monorepo subfolders.
+      Order:
+        1. Backend -> GitHub push (if local/uploaded) + Render deploy -> Live Render URL
+        2. Inject Render URL into Frontend (.env.production + optional localhost code patch)
+        3. Frontend -> GitHub push (with updated code!) + Vercel deploy -> Live Vercel URL
+    """
+    has_separate = bool(
+        (req.backend_folder_path or req.backend_workspace_id or req.backend_github_url)
+        and (req.frontend_folder_path or req.frontend_workspace_id or req.frontend_github_url)
+    )
+
+    if has_separate:
+        be_abs, be_ws, _ = await _materialize_deploy_source(
+            folder_path=req.backend_folder_path,
+            workspace_id=req.backend_workspace_id,
+            github_repo_url=req.backend_github_url,
+            github_pat=req.github_pat,
+            session_id=req.session_id,
+        )
+        fe_abs, fe_ws, _ = await _materialize_deploy_source(
+            folder_path=req.frontend_folder_path,
+            workspace_id=req.frontend_workspace_id,
+            github_repo_url=req.frontend_github_url,
+            github_pat=req.github_pat,
+            session_id=req.session_id,
+        )
+        mono_abs = ""
+    else:
+        mono_abs, mono_ws, _ = await _materialize_deploy_source(
+            folder_path=req.folder_path,
+            workspace_id=req.workspace_id,
+            github_repo_url=req.github_repo_url,
+            github_pat=req.github_pat,
+            session_id=req.session_id,
+        )
+        be_abs, fe_abs, be_ws, fe_ws = mono_abs, mono_abs, mono_ws, mono_ws
+
+    async def stream() -> AsyncGenerator[str, None]:
+        loop = asyncio.get_event_loop()
+
+        # ── Step 0: Analyze Stack ──────────────────────────────────────────
+        yield _sse_event({"type": "step", "index": 0, "status": "running",
+                          "title": "Analyzing Full-Stack topology", "detail": "Inspecting backend & frontend..."})
+
+        be_root_dir = ""
+        fe_root_dir = ""
+        if mono_abs:
+            plan = await loop.run_in_executor(None, detect_deployment_plan, mono_abs)
+            if not plan.is_fullstack or not plan.backend_path or not plan.frontend_path:
+                yield _sse_event({"type": "error", "message": "Could not detect monorepo frontend/backend folders",
+                                   "detail": "Select separate Frontend & Backend folders cleanly."})
+                return
+            be_root_dir = plan.backend_path
+            fe_root_dir = plan.frontend_path
+            be_dir_actual = os.path.join(mono_abs, be_root_dir)
+            fe_dir_actual = os.path.join(mono_abs, fe_root_dir)
+            base_name = req.repo_name.strip() or plan.project_name
+            display_name = plan.framework_display
+        else:
+            be_dir_actual = be_abs
+            fe_dir_actual = fe_abs
+            be_p = await loop.run_in_executor(None, detect_deployment_plan, be_dir_actual)
+            fe_p = await loop.run_in_executor(None, detect_deployment_plan, fe_dir_actual)
+            base_name = req.repo_name.strip() or be_p.project_name
+            display_name = f"Full-Stack ({fe_p.framework_display} + {be_p.framework_display})"
+
+        be_plan = await loop.run_in_executor(None, detect_deployment_plan, be_dir_actual)
+        fe_plan = await loop.run_in_executor(None, detect_deployment_plan, fe_dir_actual)
+        if req.backend_build_cmd:
+            be_plan.build_command = req.backend_build_cmd
+        if req.backend_start_cmd:
+            be_plan.start_command = req.backend_start_cmd
+        if req.frontend_build_cmd:
+            fe_plan.build_command = req.frontend_build_cmd
+        be_plan.env_vars = {**(await loop.run_in_executor(None, parse_env_file, be_dir_actual)), **(req.env_vars or {})}
+
+        yield _sse_event({"type": "step", "index": 0, "status": "done",
+                          "title": "Stack mapped", "detail": display_name})
+
+        # ── Step 1: Backend -> GitHub & Render ────────────────────────────
+        be_repo_name = (req.backend_repo_name or f"{base_name}-backend").strip()
+        be_github_url = req.backend_github_url.strip() or req.github_repo_url.strip()
+        be_branch = "main"
+
+        yield _sse_event({"type": "step", "index": 1, "status": "running",
+                          "title": "Pushing Backend to GitHub", "detail": f"Repo: {be_repo_name}"})
+
+        if req.github_pat.strip():
+            push_folder = mono_abs if mono_abs else be_dir_actual
+            push_name = base_name if mono_abs else be_repo_name
+            gh_be = await loop.run_in_executor(
+                None, init_and_push_to_github,
+                push_folder, req.github_pat, push_name, req.is_private,
+                "Deploy backend via ALOA Auto-Deployer", be_github_url
+            )
+            if not gh_be.success:
+                yield _sse_event({"type": "error", "step": "github",
+                                   "message": "Backend GitHub push failed", "detail": gh_be.error})
+                return
+            be_github_url = gh_be.url
+            be_branch = gh_be.branch or "main"
+        elif not be_github_url:
+            yield _sse_event({"type": "error", "step": "github",
+                               "message": "Backend GitHub PAT or Repo URL required",
+                               "detail": "Render needs a GitHub repo to deploy your backend."})
+            return
+
+        yield _sse_event({"type": "step", "index": 1, "status": "done",
+                          "title": "Backend synced on GitHub", "detail": be_github_url, "url": be_github_url})
+
+        # Step 2: Deploy Backend to Render
+        yield _sse_event({"type": "step", "index": 2, "status": "running",
+                          "title": "Deploying Backend to Render",
+                          "detail": f"Service: {be_repo_name}"})
+
+        render_res = await loop.run_in_executor(
+            None, deploy_to_render,
+            be_github_url, req.render_api_key, be_repo_name, be_plan, be_branch, be_root_dir
+        )
+        if not render_res.success:
+            advice = await loop.run_in_executor(
+                None, ask_deployment_ai, f"Render backend deploy failed: {render_res.error}"
+            )
+            yield _sse_event({"type": "step", "index": 2, "status": "error",
+                              "title": "Render deploy failed", "detail": render_res.error})
+            yield _sse_event({"type": "error", "message": "Backend Render deployment failed",
+                               "detail": f"{render_res.error}\n\n{advice[:300]}"})
+            return
+
+        render_url = render_res.url
+        async for ev in _poll_render_step(req.render_api_key, render_res.service_id, 2, render_url):
+            yield ev
+
+        # ── Step 3: Inject Render URL into Frontend Code + GitHub ─────────
+        env_key = req.backend_env_url_key.strip() or "NEXT_PUBLIC_API_URL"
+        yield _sse_event({"type": "step", "index": 3, "status": "running",
+                          "title": "Wiring Render URL into Frontend",
+                          "detail": f"Injecting {env_key}={render_url}"})
+
+        wire_info = await loop.run_in_executor(
+            None, inject_backend_url_into_frontend,
+            fe_dir_actual, render_url, env_key, req.patch_localhost
+        )
+        patched_count = len(wire_info.get("modified_files", []))
+
+        fe_repo_name = (req.frontend_repo_name or f"{base_name}-frontend").strip()
+        fe_github_url = req.frontend_github_url.strip() or (be_github_url if mono_abs else "")
+        fe_branch = "main"
+
+        if req.github_pat.strip():
+            fe_push_folder = mono_abs if mono_abs else fe_dir_actual
+            fe_push_name = base_name if mono_abs else fe_repo_name
+            gh_fe = await loop.run_in_executor(
+                None, init_and_push_to_github,
+                fe_push_folder, req.github_pat, fe_push_name, req.is_private,
+                f"chore: wire backend URL ({render_url}) via ALOA", fe_github_url
+            )
+            if gh_fe.success:
+                fe_github_url = gh_fe.url
+                fe_branch = gh_fe.branch or "main"
+
+        yield _sse_event({
+            "type": "step", "index": 3, "status": "done",
+            "title": f"Frontend wired ({patched_count} file(s) updated)",
+            "detail": f"{env_key} → {render_url}",
+            "wire_info": wire_info,
+        })
+
+        # ── Step 4: Deploy Frontend to Vercel ─────────────────────────────
+        yield _sse_event({"type": "step", "index": 4, "status": "running",
+                          "title": "Deploying Frontend to Vercel",
+                          "detail": f"Building {fe_plan.framework_display} with live backend..."})
+
+        fe_env = {env_key: render_url, **(req.env_vars or {})}
+        v_res = await loop.run_in_executor(
+            None, deploy_to_vercel,
+            fe_dir_actual, req.vercel_token, fe_repo_name,
+            fe_plan.framework, fe_github_url, fe_env, "", req.github_pat, fe_branch
+        )
+        if not v_res.success:
+            advice = await loop.run_in_executor(
+                None, ask_deployment_ai, f"Vercel frontend deploy failed: {v_res.error}"
+            )
+            yield _sse_event({"type": "step", "index": 4, "status": "error",
+                              "title": "Vercel deploy failed", "detail": v_res.error})
+            yield _sse_event({"type": "error", "message": "Frontend Vercel deployment failed",
+                               "detail": f"{v_res.error}\n\n{advice[:300]}"})
+            return
+
+        vercel_url = v_res.url
+        if v_res.deploy_id:
+            final_state = "done"
+            final_detail = vercel_url
+            async for state, polled_url, msg in _poll_vercel_step(req.vercel_token, v_res.deploy_id, 4, vercel_url):
+                vercel_url = polled_url or vercel_url
+                if state == "running":
+                    yield _sse_event({"type": "step", "index": 4, "status": "running",
+                                      "title": "Vercel building...", "detail": f"{msg} · {vercel_url}", "url": vercel_url})
+                elif state == "error":
+                    final_state = "error"
+                    final_detail = msg
+            if final_state == "error":
+                yield _sse_event({"type": "step", "index": 4, "status": "error",
+                                  "title": "Vercel build failed", "detail": final_detail})
+                yield _sse_event({"type": "error", "message": "Frontend Vercel build failed", "detail": final_detail})
+                return
+
+        yield _sse_event({"type": "step", "index": 4, "status": "done",
+                          "title": "Frontend live on Vercel!", "detail": vercel_url, "url": vercel_url})
+
+        yield _sse_event({
+            "type": "done",
+            "github_url": fe_github_url or be_github_url,
+            "backend_github_url": be_github_url,
+            "frontend_github_url": fe_github_url,
+            "vercel_url": vercel_url,
+            "render_url": render_url,
+            "framework": display_name,
+            "project_name": base_name,
+            "wire_summary": wire_info,
+        })
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+    )

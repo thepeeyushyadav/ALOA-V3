@@ -25,15 +25,25 @@ try:
 except ImportError:
     genai = None
 
+from features.ai_router import (
+    GEMINI_MODELS as _ROUTER_GEMINI_MODELS,
+    call_feature as _router_call_feature,
+    call_provider as _router_call_provider,
+    get_keys as _router_get_keys,
+)
+
 # ══════════════════════════════════════════════════════════
-# API KEYS (same pattern as Feature 6)
+# API KEYS (Unified Pool + Multi-Provider Failover)
 # ══════════════════════════════════════════════════════════
 
-GEMINI_API_KEY_1 = os.environ.get("GEMINI_API_KEY_1", "")
-GEMINI_API_KEY_2 = os.environ.get("GEMINI_API_KEY_2", "")
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+_gemini_pool_f9 = _router_get_keys("gemini", limit=5)
+_or_pool_f9 = _router_get_keys("openrouter", limit=3)
+
+GEMINI_API_KEY_1 = _gemini_pool_f9[0] if _gemini_pool_f9 else os.environ.get("GEMINI_API_KEY_1", "")
+GEMINI_API_KEY_2 = _gemini_pool_f9[1] if len(_gemini_pool_f9) > 1 else os.environ.get("GEMINI_API_KEY_2", "")
+OPENROUTER_API_KEY = _or_pool_f9[0] if _or_pool_f9 else os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = "openrouter/auto"
-GEMINI_MODELS = ["gemini-3.6-flash"]
+GEMINI_MODELS = list(_ROUTER_GEMINI_MODELS)
 
 # ══════════════════════════════════════════════════════════
 # DIRECTORIES
@@ -100,7 +110,8 @@ def save_profile(profile, filename=None):
             clean_name = "untitled_resume"
         filename = clean_name
     else:
-        name = profile.get("personal", {}).get("full_name", "untitled").strip()
+        name = ((profile or {}).get("personal") or {}).get("full_name", "untitled")
+        name = str(name or "untitled").strip()
         name = re.sub(r'[^a-zA-Z0-9_\- ]', '', name).replace(' ', '_').lower()
         filename = f"{name}_resume.json" if name else "untitled_resume.json"
 
@@ -195,72 +206,59 @@ def get_profile_status(profile):
 # ══════════════════════════════════════════════════════════
 
 def _call_gemini(prompt, system_prompt=""):
-    """Call Gemini API. Tries multiple keys and models."""
-    if genai is None:
+    """Call Gemini API across up to 5 rotating keys and fallback models."""
+    try:
+        return _router_call_provider(
+            "gemini",
+            [{"role": "user", "content": prompt}],
+            system_prompt=system_prompt,
+            models=GEMINI_MODELS,
+            key_limit=5,
+            extra_keys=[GEMINI_API_KEY_1, GEMINI_API_KEY_2],
+            max_tokens=4096,
+            temperature=0.2,
+            timeout=90,
+            feature_name="feature_9",
+            title="ALOA Resume Engine",
+        )
+    except Exception:
         return None
-
-    for key in [GEMINI_API_KEY_1, GEMINI_API_KEY_2]:
-        try:
-            client = genai.Client(api_key=key)
-        except Exception:
-            continue
-        
-        for model_name in GEMINI_MODELS:
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=genai.types.GenerateContentConfig(
-                        system_instruction=system_prompt if system_prompt else None
-                    )
-                )
-                if response and response.text:
-                    return response.text
-            except Exception as e:
-                err = str(e).lower()
-                if '429' in err or 'quota' in err or 'rate' in err:
-                    continue
-                continue
-    return None
 
 
 def _call_openrouter(prompt, system_prompt=""):
-    """Call OpenRouter API as fallback. Always available."""
+    """Call OpenRouter (3-key cycle) as fallback."""
     try:
-        headers = {
-            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://aloa-agent.local",
-            "X-Title": "ALOA Resume Engine",
-        }
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
-
-        body = json.dumps({
-            "model": OPENROUTER_MODEL,
-            "messages": messages,
-            "max_tokens": 4096,
-        }).encode('utf-8')
-
-        req = urllib.request.Request(
-            "https://openrouter.ai/api/v1/chat/completions",
-            data=body, headers=headers, method='POST'
+        return _router_call_provider(
+            "openrouter",
+            [{"role": "user", "content": prompt}],
+            system_prompt=system_prompt,
+            key_limit=3,
+            extra_keys=[OPENROUTER_API_KEY],
+            max_tokens=4096,
+            temperature=0.2,
+            timeout=90,
+            feature_name="feature_9",
+            title="ALOA Resume Engine",
         )
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            result = json.loads(resp.read().decode('utf-8'))
-            return result['choices'][0]['message']['content']
     except Exception as e:
         return f"[LLM ERROR] {str(e)}"
 
 
 def call_llm(prompt, system_prompt=""):
-    """Call LLM: tries Gemini first, falls back to OpenRouter."""
-    result = _call_gemini(prompt, system_prompt)
-    if result and not result.startswith("[LLM ERROR]"):
-        return result
-    return _call_openrouter(prompt, system_prompt)
+    """Call LLM across priority route: Gemini (5) -> OpenRouter (3) -> Cohere (3) -> Groq (3)."""
+    try:
+        return _router_call_feature(
+            "feature_9",
+            prompt,
+            system_prompt=system_prompt,
+            models_by_provider={"gemini": GEMINI_MODELS},
+            max_tokens=4096,
+            temperature=0.2,
+            timeout=90,
+            title="ALOA Resume Engine",
+        )
+    except Exception as e:
+        return f"[LLM ERROR] {str(e)}"
 
 
 # ══════════════════════════════════════════════════════════
@@ -348,6 +346,36 @@ RAW TEXT:
 ───────────────────"""
 
 
+def _normalize_extracted_profile(profile: dict) -> dict:
+    """Merge extracted fields onto canonical EMPTY_PROFILE defaults cleanly."""
+    base = create_empty_profile()
+    if not isinstance(profile, dict):
+        return base
+    for key in base:
+        val = profile.get(key)
+        if val is None:
+            continue
+        if key == "personal" and isinstance(val, dict):
+            base["personal"].update({k: ("" if v is None else str(v)) for k, v in val.items() if k in base["personal"]})
+        elif key == "skills" and isinstance(val, list):
+            norm_skills = []
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    norm_skills.append({"name": item.strip(), "category": "Other", "proficiency": 75})
+                elif isinstance(item, dict) and item.get("name"):
+                    norm_skills.append({
+                        "name": str(item.get("name", "")),
+                        "category": str(item.get("category") or "Other"),
+                        "proficiency": item.get("proficiency") if item.get("proficiency") is not None else 75,
+                    })
+            base["skills"] = norm_skills
+        elif isinstance(base[key], list) and isinstance(val, list):
+            base[key] = val
+        elif isinstance(base[key], str):
+            base[key] = str(val)
+    return base
+
+
 def extract_profile_from_text(raw_text):
     """
     Use AI to extract a structured resume profile from raw text.
@@ -361,31 +389,19 @@ def extract_profile_from_text(raw_text):
 
     # Try to parse JSON from the response
     try:
-        # Remove markdown code fences if present
         cleaned = response.strip()
         cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned)
         cleaned = re.sub(r'\s*```$', '', cleaned)
         cleaned = cleaned.strip()
 
         profile = json.loads(cleaned)
-
-        # Merge with empty profile to ensure all keys exist
-        base = create_empty_profile()
-        for key in base:
-            if key in profile:
-                base[key] = profile[key]
-        return base
+        return _normalize_extracted_profile(profile)
     except json.JSONDecodeError:
-        # Try to find JSON in the response
         json_match = re.search(r'\{[\s\S]*\}', response)
         if json_match:
             try:
                 profile = json.loads(json_match.group())
-                base = create_empty_profile()
-                for key in base:
-                    if key in profile:
-                        base[key] = profile[key]
-                return base
+                return _normalize_extracted_profile(profile)
             except json.JSONDecodeError:
                 pass
         return None
@@ -500,7 +516,8 @@ def analyze_ats(profile, job_description):
     if not response or response.startswith("[LLM ERROR]"):
         return {"error": response or "AI analysis failed."}
 
-    # Parse the response
+    # Parse the response (tolerate CRLF, optional markdown bold markers, and optional sections)
+    norm_resp = response.replace("\r\n", "\n")
     result = {
         "raw_response": response,
         "score": 0,
@@ -511,40 +528,55 @@ def analyze_ats(profile, job_description):
         "recommendations": []
     }
 
-    # Extract ATS score
-    score_match = re.search(r'ATS_SCORE:\s*(\d+)', response)
+    score_match = re.search(r'\*{0,2}ATS_SCORE\*{0,2}:\*{0,2}\s*(\d+)', norm_resp, re.IGNORECASE)
     if score_match:
-        result["score"] = int(score_match.group(1))
+        result["score"] = max(0, min(100, int(score_match.group(1))))
 
-    # Extract matching keywords
-    mk_match = re.search(r'MATCHING_KEYWORDS:\s*(.+?)(?:\n\n|\nMISSING)', response, re.DOTALL)
+    mk_match = re.search(
+        r'\*{0,2}MATCHING_KEYWORDS\*{0,2}:\*{0,2}\s*(.+?)(?=\n\s*\n|\n\s*\*{0,2}(?:MISSING_KEYWORDS|WEAK_BULLETS|STRENGTHS|RECOMMENDATIONS):|\Z)',
+        norm_resp, re.DOTALL | re.IGNORECASE
+    )
     if mk_match:
         kws = mk_match.group(1).strip()
         result["matching_keywords"] = [k.strip() for k in kws.split(',') if k.strip()]
 
-    # Extract missing keywords
-    miss_match = re.search(r'MISSING_KEYWORDS:\s*(.+?)(?:\n\n|\nWEAK)', response, re.DOTALL)
+    miss_match = re.search(
+        r'\*{0,2}MISSING_KEYWORDS\*{0,2}:\*{0,2}\s*(.+?)(?=\n\s*\n|\n\s*\*{0,2}(?:WEAK_BULLETS|STRENGTHS|RECOMMENDATIONS):|\Z)',
+        norm_resp, re.DOTALL | re.IGNORECASE
+    )
     if miss_match:
         kws = miss_match.group(1).strip()
         result["missing_keywords"] = [k.strip() for k in kws.split(',') if k.strip()]
 
-    # Extract weak bullets
-    wb_match = re.search(r'WEAK_BULLETS:\s*(.+?)(?:\n\n|\nSTRENGTHS)', response, re.DOTALL)
+    wb_match = re.search(
+        r'\*{0,2}WEAK_BULLETS\*{0,2}:\*{0,2}\s*(.+?)(?=\n\s*\n|\n\s*\*{0,2}(?:STRENGTHS|RECOMMENDATIONS):|\Z)',
+        norm_resp, re.DOTALL | re.IGNORECASE
+    )
     if wb_match:
         bullets_text = wb_match.group(1).strip()
-        result["weak_bullets"] = [b.strip() for b in bullets_text.split('\n') if b.strip() and b.strip()[0].isdigit()]
+        result["weak_bullets"] = [
+            b.strip() for b in bullets_text.split('\n')
+            if b.strip() and (b.strip()[0].isdigit() or b.strip().startswith(('-', '•', '*')))
+        ]
 
-    # Extract strengths
-    str_match = re.search(r'STRENGTHS:\s*(.+?)(?:\n\n|\nRECOMMENDATIONS)', response, re.DOTALL)
+    str_match = re.search(
+        r'\*{0,2}STRENGTHS\*{0,2}:\*{0,2}\s*(.+?)(?=\n\s*\n|\n\s*\*{0,2}RECOMMENDATIONS:|\Z)',
+        norm_resp, re.DOTALL | re.IGNORECASE
+    )
     if str_match:
         items = str_match.group(1).strip()
-        result["strengths"] = [s.strip() for s in items.split('\n') if s.strip() and s.strip()[0].isdigit()]
+        result["strengths"] = [
+            s.strip() for s in items.split('\n')
+            if s.strip() and (s.strip()[0].isdigit() or s.strip().startswith(('-', '•', '*')))
+        ]
 
-    # Extract recommendations
-    rec_match = re.search(r'RECOMMENDATIONS:\s*(.+?)$', response, re.DOTALL)
+    rec_match = re.search(r'\*{0,2}RECOMMENDATIONS\*{0,2}:\*{0,2}\s*(.+?)\Z', norm_resp, re.DOTALL | re.IGNORECASE)
     if rec_match:
         items = rec_match.group(1).strip()
-        result["recommendations"] = [r.strip() for r in items.split('\n') if r.strip() and r.strip()[0].isdigit()]
+        result["recommendations"] = [
+            r.strip() for r in items.split('\n')
+            if r.strip() and (r.strip()[0].isdigit() or r.strip().startswith(('-', '•', '*')))
+        ]
 
     return result
 

@@ -26,11 +26,37 @@ def _build_bullets_html(bullets):
     return f"          <ul>\n{items}\n          </ul>"
 
 
+def _safe_href(url: str) -> str:
+    """Permit only http/https/mailto URLs inside HTML href attributes."""
+    raw = str(url or "").strip()
+    if raw.lower().startswith(("http://", "https://", "mailto:")):
+        return _esc(raw)
+    if raw and not ":" in raw:
+        return _esc(f"https://{raw}")
+    return "#"
+
+
+def _normalize_skill(s):
+    """Normalize a string or dict skill entry into `{name, category, proficiency}`."""
+    if isinstance(s, str):
+        return {"name": s.strip(), "category": "Other", "proficiency": 75}
+    if isinstance(s, dict):
+        return {
+            "name": str(s.get("name", "") or ""),
+            "category": str(s.get("category") or "Other"),
+            "proficiency": s.get("proficiency") if s.get("proficiency") is not None else 75,
+        }
+    return {"name": "", "category": "Other", "proficiency": 75}
+
+
 def _skills_by_category(skills):
-    """Group skills into categories. Returns dict of category -> list of skill dicts."""
+    """Group skills into categories. Returns dict of category -> list of normalized skill dicts."""
     groups = {}
-    for s in skills:
-        cat = s.get("category", "Other") or "Other"
+    for raw in (skills or []):
+        s = _normalize_skill(raw)
+        if not s["name"]:
+            continue
+        cat = s["category"]
         groups.setdefault(cat, []).append(s)
     return groups
 
@@ -45,7 +71,7 @@ def render_ats_classic(profile):
     Inspired by the classic LaTeX / Jake's Resume format.
     Optimized for Workday, Greenhouse, Lever ATS systems.
     """
-    p = profile.get("personal", {})
+    p = (profile or {}).get("personal") or {}
     sections = []
 
     # ── Contact Line ──
@@ -55,17 +81,17 @@ def render_ats_classic(profile):
     if p.get("email"):
         contact_parts.append(f'✉ <a href="mailto:{_esc(p["email"])}">{_esc(p["email"])}</a>')
     if p.get("linkedin"):
-        ln = p["linkedin"]
-        url = ln if ln.startswith("http") else f"https://linkedin.com/in/{ln}"
-        contact_parts.append(f'🔗 <a href="{_esc(url)}">LinkedIn</a>')
+        ln = str(p["linkedin"]).strip()
+        raw_url = ln if (ln.startswith("http") or ":" in ln) else f"https://linkedin.com/in/{ln}"
+        contact_parts.append(f'🔗 <a href="{_safe_href(raw_url)}">LinkedIn</a>')
     if p.get("github"):
-        gh = p["github"]
-        url = gh if gh.startswith("http") else f"https://github.com/{gh}"
-        contact_parts.append(f'💻 <a href="{_esc(url)}">GitHub</a>')
+        gh = str(p["github"]).strip()
+        raw_url = gh if (gh.startswith("http") or ":" in gh) else f"https://github.com/{gh}"
+        contact_parts.append(f'💻 <a href="{_safe_href(raw_url)}">GitHub</a>')
     if p.get("portfolio"):
-        pf = p["portfolio"]
-        url = pf if pf.startswith("http") else f"https://{pf}"
-        contact_parts.append(f'🌐 <a href="{_esc(url)}">Portfolio</a>')
+        pf = str(p["portfolio"]).strip()
+        raw_url = pf if (pf.startswith("http") or ":" in pf) else f"https://{pf}"
+        contact_parts.append(f'🌐 <a href="{_safe_href(raw_url)}">Portfolio</a>')
     contact_line = " &nbsp;|&nbsp; ".join(contact_parts)
     location_line = f'<div class="location">{_esc(p.get("location", ""))}</div>' if p.get("location") else ""
 
@@ -349,7 +375,7 @@ def render_modern_professional(profile):
     timeline-style experience, and accent colors.
     Inspired by Deloitte/McKinsey corporate resume formats.
     """
-    p = profile.get("personal", {})
+    p = (profile or {}).get("personal") or {}
 
     # ── Contact icons ──
     contact_items = []
@@ -360,13 +386,13 @@ def render_modern_professional(profile):
     if p.get("location"):
         contact_items.append(f'<span class="contact-item">📍 {_esc(p["location"])}</span>')
     if p.get("linkedin"):
-        ln = p["linkedin"]
-        url = ln if ln.startswith("http") else f"https://linkedin.com/in/{ln}"
-        contact_items.append(f'<span class="contact-item">🔗 <a href="{_esc(url)}">LinkedIn</a></span>')
+        ln = str(p["linkedin"]).strip()
+        raw_url = ln if (ln.startswith("http") or ":" in ln) else f"https://linkedin.com/in/{ln}"
+        contact_items.append(f'<span class="contact-item">🔗 <a href="{_safe_href(raw_url)}">LinkedIn</a></span>')
     if p.get("github"):
-        gh = p["github"]
-        url = gh if gh.startswith("http") else f"https://github.com/{gh}"
-        contact_items.append(f'<span class="contact-item">💻 <a href="{_esc(url)}">GitHub</a></span>')
+        gh = str(p["github"]).strip()
+        raw_url = gh if (gh.startswith("http") or ":" in gh) else f"https://github.com/{gh}"
+        contact_items.append(f'<span class="contact-item">💻 <a href="{_safe_href(raw_url)}">GitHub</a></span>')
     contact_html = "  ".join(contact_items)
 
     sections = []
@@ -700,7 +726,7 @@ def render_creative_twocolumn(profile):
     and light main content area. Skills shown with visual bars.
     Ideal for marketing, design, and creative roles.
     """
-    p = profile.get("personal", {})
+    p = (profile or {}).get("personal") or {}
 
     # ── SIDEBAR CONTENT ──
     sidebar_sections = []
@@ -714,13 +740,13 @@ def render_creative_twocolumn(profile):
     if p.get("location"):
         contact_items.append(f'<div class="sidebar-contact-item">📍 {_esc(p["location"])}</div>')
     if p.get("linkedin"):
-        ln = p["linkedin"]
-        url = ln if ln.startswith("http") else f"https://linkedin.com/in/{ln}"
-        contact_items.append(f'<div class="sidebar-contact-item">🔗 <a href="{_esc(url)}">LinkedIn</a></div>')
+        ln = str(p["linkedin"]).strip()
+        raw_url = ln if (ln.startswith("http") or ":" in ln) else f"https://linkedin.com/in/{ln}"
+        contact_items.append(f'<div class="sidebar-contact-item">🔗 <a href="{_safe_href(raw_url)}">LinkedIn</a></div>')
     if p.get("github"):
-        gh = p["github"]
-        url = gh if gh.startswith("http") else f"https://github.com/{gh}"
-        contact_items.append(f'<div class="sidebar-contact-item">💻 <a href="{_esc(url)}">GitHub</a></div>')
+        gh = str(p["github"]).strip()
+        raw_url = gh if (gh.startswith("http") or ":" in gh) else f"https://github.com/{gh}"
+        contact_items.append(f'<div class="sidebar-contact-item">💻 <a href="{_safe_href(raw_url)}">GitHub</a></div>')
     if contact_items:
         sidebar_sections.append(f"""
         <div class="sidebar-section">
@@ -757,12 +783,18 @@ def render_creative_twocolumn(profile):
         </div>""")
 
     # Skills with visual bars in sidebar
-    skills = profile.get("skills", [])
+    skills = (profile or {}).get("skills") or []
     if skills:
         skill_items = []
-        for s in skills:
-            prof = s.get("proficiency", 75)
-            filled = int(prof / 10)
+        for raw_s in skills:
+            s = _normalize_skill(raw_s)
+            if not s["name"]:
+                continue
+            try:
+                prof_val = float(s.get("proficiency", 75))
+            except (TypeError, ValueError):
+                prof_val = 75.0
+            filled = max(0, min(10, int(round(prof_val / 10.0))))
             dots = "●" * filled + "○" * (10 - filled)
             skill_items.append(f"""
           <div class="skill-bar-item">
