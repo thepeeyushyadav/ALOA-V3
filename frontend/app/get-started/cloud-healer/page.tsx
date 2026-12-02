@@ -136,13 +136,15 @@ function DiffView({
 
       {/* Diff Lines */}
       <div
-        className="no-scrollbar"
+        className="aloa-inner-scroll"
+        data-lenis-prevent
         style={{
           fontFamily: "monospace",
           fontSize: "0.74rem",
           lineHeight: "1.85",
           maxHeight: 300,
           overflowY: "auto",
+          overscrollBehavior: "contain",
         }}
       >
         {diff.slice(0, 200).map((line, i) => {
@@ -221,13 +223,15 @@ function DiffView({
                 {mark}
               </div>
               <div
-                className="no-scrollbar"
+                className="aloa-inner-scroll"
+                data-lenis-prevent
                 style={{
                   padding: "0 10px",
                   flex: 1,
                   whiteSpace: "pre",
                   color: tCol,
                   overflowX: "auto",
+                  overscrollBehavior: "contain",
                 }}
               >
                 {line.text}
@@ -318,8 +322,9 @@ function DiffView({
 function FileTree({ files }: { files: FileNode[] }) {
   return (
     <div
-      className="no-scrollbar"
-      style={{ overflowY: "auto", maxHeight: "calc(100vh - 200px)" }}
+      className="aloa-inner-scroll"
+      data-lenis-prevent
+      style={{ overflowY: "auto", maxHeight: "calc(100vh - 200px)", overscrollBehavior: "contain" }}
     >
       {files.map((f, i) => (
         <div
@@ -1259,7 +1264,8 @@ export default function CloudHealerPage() {
       <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
         {/* Sidebar */}
         <div
-          className="no-scrollbar"
+          className="aloa-inner-scroll"
+          data-lenis-prevent
           style={{
             width: 210,
             borderRight: "1px solid rgba(255,255,255,0.06)",
@@ -1267,6 +1273,7 @@ export default function CloudHealerPage() {
             padding: "14px 0",
             flexShrink: 0,
             overflowY: "auto",
+            overscrollBehavior: "contain",
           }}
         >
           <div
@@ -1294,11 +1301,13 @@ export default function CloudHealerPage() {
         >
           {/* Messages */}
           <div
-            className="no-scrollbar"
+            className="aloa-inner-scroll"
+            data-lenis-prevent
             style={{
               flex: 1,
               overflowY: "auto",
               padding: "20px 28px",
+              overscrollBehavior: "contain",
             }}
           >
             {messages.map((msg) => (
@@ -1867,6 +1876,22 @@ export default function CloudHealerPage() {
         textarea {
           -ms-overflow-style: none !important;
           scrollbar-width: none !important;
+        }
+        .aloa-inner-scroll::-webkit-scrollbar {
+          display: block !important;
+          width: 4px !important;
+          height: 4px !important;
+        }
+        .aloa-inner-scroll::-webkit-scrollbar-track {
+          background: transparent;
+        }
+        .aloa-inner-scroll::-webkit-scrollbar-thumb {
+          background: rgba(255,255,255,0.12);
+          border-radius: 4px;
+        }
+        .aloa-inner-scroll {
+          scrollbar-width: thin !important;
+          scrollbar-color: rgba(255,255,255,0.12) transparent !important;
         }
       `}</style>
     </div>

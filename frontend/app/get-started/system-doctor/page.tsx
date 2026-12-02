@@ -38,6 +38,8 @@ interface ScanResult {
   processes: Process[];
   junk_label: string;
   insight: string;
+  is_remote_agent?: boolean;
+  agent_hostname?: string;
 }
 
 interface KillingState {
@@ -82,12 +84,17 @@ export default function SystemDoctorPage() {
   const [errorMsg, setErrorMsg] = useState("");
   const [agentOffline, setAgentOffline] = useState(false);
 
+  const getSessionId = () =>
+    typeof window !== "undefined" ? localStorage.getItem("aloa_session_id") : null;
+
   // ── Scan ────────────────────────────────────────────────────────────────────
   const handleScan = useCallback(async () => {
     setUi("scanning");
     setAgentOffline(false);
     try {
-      const res = await fetch(`${API}/api/system-doctor/scan`);
+      const sid = getSessionId();
+      const qs = sid ? `?session_id=${encodeURIComponent(sid)}` : "";
+      const res = await fetch(`${API}/api/system-doctor/scan${qs}`);
       const data = await res.json();
       if (data.error) {
         setErrorMsg(data.message);
@@ -107,15 +114,19 @@ export default function SystemDoctorPage() {
   const handleKill = useCallback(async (proc: Process) => {
     setKilling((prev) => ({ ...prev, [proc.pid]: "killing" }));
     try {
+      const sid = getSessionId();
       const res = await fetch(`${API}/api/system-doctor/kill`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ process_name: proc.name }),
+        body: JSON.stringify({
+          process_name: proc.name,
+          session_id: sid || undefined,
+        }),
       });
       const data = await res.json();
       setKilling((prev) => ({
         ...prev,
-        [proc.pid]: data.success ? "done" : "error",
+        [proc.pid]: res.ok && data.success ? "done" : "error",
       }));
     } catch {
       setKilling((prev) => ({ ...prev, [proc.pid]: "error" }));
@@ -139,16 +150,24 @@ export default function SystemDoctorPage() {
     setUi("cleaning");
 
     try {
+      const sid = getSessionId();
       const res = await fetch(`${API}/api/system-doctor/cleanup`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sid || undefined }),
       });
       const reader = res.body!.getReader();
       const dec = new TextDecoder();
+      let sseBuffer = "";
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        for (const line of dec.decode(value).split("\n")) {
+        sseBuffer += dec.decode(value, { stream: true });
+        const lines = sseBuffer.split("\n");
+        sseBuffer = lines.pop() ?? "";
+
+        for (const line of lines) {
           if (!line.startsWith("data: ")) continue;
           const payload = JSON.parse(line.slice(6));
           if (payload.type === "step") {
@@ -167,15 +186,17 @@ export default function SystemDoctorPage() {
           if (payload.type === "done") {
             // Refresh scan data after cleanup
             setTimeout(async () => {
-              const r = await fetch(`${API}/api/system-doctor/scan`);
+              const qs = sid ? `?session_id=${encodeURIComponent(sid)}` : "";
+              const r = await fetch(`${API}/api/system-doctor/scan${qs}`);
               const d = await r.json();
               if (!d.error) setScan(d);
               setUi("scanned");
             }, 1200);
           }
           if (payload.type === "error") {
-            setErrorMsg(payload.detail);
+            setErrorMsg(payload.detail || payload.message);
             setUi("error");
+            return;
           }
         }
       }
@@ -328,10 +349,17 @@ export default function SystemDoctorPage() {
             {/* AI Insight */}
             <div className="bg-sky-400/[0.04] border border-sky-400/15 rounded-2xl p-5 mb-4 flex gap-4 items-start">
               <span className="text-lg shrink-0 mt-0.5">💡</span>
-              <div>
-                <p className="text-[10px] tracking-widest uppercase text-sky-400 mb-1.5">
-                  AI Insight
-                </p>
+              <div className="flex-1">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <p className="text-[10px] tracking-widest uppercase text-sky-400">
+                    AI Insight
+                  </p>
+                  {scan.is_remote_agent && (
+                    <span className="text-[10px] text-emerald-400 bg-emerald-400/10 border border-emerald-400/20 px-2 py-0.5 rounded-full">
+                      Live Laptop · {scan.agent_hostname || "Connected"}
+                    </span>
+                  )}
+                </div>
                 <p className="text-sm text-neutral-300 leading-relaxed">
                   {scan.insight}
                 </p>

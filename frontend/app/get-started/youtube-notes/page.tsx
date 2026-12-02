@@ -35,20 +35,53 @@ interface HistoryItem {
 }
 
 // ── Simple markdown → HTML renderer (no extra libs) ───────────────────────────
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function formatInline(str: string): string {
+  return escapeHtml(str)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, '<code style="background:rgba(255,255,255,0.08);padding:1px 5px;border-radius:4px;font-size:0.75rem">$1</code>');
+}
+
 function renderMarkdown(md: string): string {
-  return md
-    .split("\n")
-    .map(line => {
-      if (line.startsWith("# "))  return `<h1>${line.slice(2)}</h1>`;
-      if (line.startsWith("## ")) return `<h2>${line.slice(3)}</h2>`;
-      if (line.startsWith("### "))return `<h3>${line.slice(4)}</h3>`;
-      if (line.startsWith("- ") || line.startsWith("* "))
-        return `<li>${line.slice(2).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</li>`;
-      if (line.trim() === "") return "<br/>";
-      return `<p>${line.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</p>`;
-    })
-    .join("")
-    .replace(/(<li>.*<\/li>)+/g, m => `<ul>${m}</ul>`);
+  const lines = md.split("\n");
+  const html: string[] = [];
+  let inCode = false;
+  let codeBuf: string[] = [];
+
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (t.startsWith("```")) {
+      if (inCode) {
+        html.push(`<pre style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:12px;overflow-x:auto;font-size:0.76rem;line-height:1.6;margin:10px 0"><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`);
+        codeBuf = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeBuf.push(raw);
+      continue;
+    }
+    if (t.startsWith("# "))    { html.push(`<h1>${formatInline(t.slice(2))}</h1>`); continue; }
+    if (t.startsWith("## "))   { html.push(`<h2>${formatInline(t.slice(3))}</h2>`); continue; }
+    if (t.startsWith("### "))  { html.push(`<h3>${formatInline(t.slice(4))}</h3>`); continue; }
+    if (t.startsWith("#### ")) { html.push(`<h4 style="color:#7dd3fc;font-size:0.86rem;font-weight:600;margin:0.8rem 0 0.3rem">${formatInline(t.slice(5))}</h4>`); continue; }
+    if (t === "---" || t === "***") { html.push('<hr style="border:none;border-top:1px solid rgba(255,255,255,0.08);margin:12px 0"/>'); continue; }
+    if (t.startsWith("- ") || t.startsWith("* ")) { html.push(`<li>${formatInline(t.slice(2))}</li>`); continue; }
+    const numMatch = t.match(/^\d+\.\s+(.+)$/);
+    if (numMatch) { html.push(`<li>${formatInline(numMatch[1])}</li>`); continue; }
+    if (t === "") { html.push("<br/>"); continue; }
+    html.push(`<p>${formatInline(t)}</p>`);
+  }
+  return html.join("").replace(/(<li>.*?<\/li>)+/g, m => `<ul>${m}</ul>`);
 }
 
 function timeAgo(iso: string): string {
@@ -106,12 +139,17 @@ export default function YouTubeNotesPage() {
 
       const reader  = res.body!.getReader();
       const decoder = new TextDecoder();
+      let sseBuffer = "";
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
-        for (const line of decoder.decode(value).split("\n")) {
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split("\n");
+        sseBuffer = lines.pop() ?? "";
+
+        for (const line of lines) {
           if (!line.startsWith("data: ")) continue;
           const payload = JSON.parse(line.slice(6));
 
@@ -149,6 +187,7 @@ export default function YouTubeNotesPage() {
           if (payload.type === "error") {
             setErrorMsg({ title: payload.message, detail: payload.detail });
             setUi("error");
+            return;
           }
         }
       }

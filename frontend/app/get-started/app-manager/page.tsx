@@ -18,6 +18,8 @@ interface Intent {
   action_label: string;
   emoji: string;
   app_name: string;
+  app_id?: string | null;
+  source?: string | null;
   steps: Step[];
   command: string;
 }
@@ -58,6 +60,7 @@ export default function AppManagerPage() {
   const [errorMsg, setErrorMsg] = useState({ title: "", detail: "" });
   const [agentOffline, setAgentOffline] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const execAbortRef = useRef<AbortController | null>(null);
 
   // ── Ask ALOA ───────────────────────────────────────────────────────────────
   async function handleAsk(query?: string) {
@@ -67,12 +70,21 @@ export default function AppManagerPage() {
     setUiState("thinking");
     setAgentOffline(false);
 
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 35000);
     try {
       const res = await fetch(`${API}/api/app-manager/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ input: q }),
+        signal: ctrl.signal,
       });
+      if (!res.ok) {
+        const text = await res.text();
+        setErrorMsg({ title: "Request failed", detail: text || `HTTP ${res.status}` });
+        setUiState("error");
+        return;
+      }
       const data = await res.json();
 
       if (data.error) {
@@ -83,9 +95,16 @@ export default function AppManagerPage() {
 
       setIntent(data);
       setUiState("confirm");
-    } catch {
-      setAgentOffline(true);
-      setUiState("idle");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setErrorMsg({ title: "AI request timed out", detail: "Model took too long to respond. Try again." });
+        setUiState("error");
+      } else {
+        setAgentOffline(true);
+        setUiState("idle");
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -101,7 +120,13 @@ export default function AppManagerPage() {
     setSteps(initial);
     setUiState("executing");
 
+    execAbortRef.current?.abort();
+    const abortCtrl = new AbortController();
+    execAbortRef.current = abortCtrl;
+    let gotTerminal = false;
+
     try {
+      const sessionId = typeof window !== "undefined" ? localStorage.getItem("aloa_session_id") : null;
       const res = await fetch(`${API}/api/app-manager/execute`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -109,19 +134,31 @@ export default function AppManagerPage() {
           action:       intent.action,
           action_label: intent.action_label,
           app_name:     intent.app_name,
+          app_id:       intent.app_id ?? undefined,
+          source:       intent.source ?? undefined,
           command:      intent.command,
+          session_id:   sessionId || undefined,
         }),
+        signal: abortCtrl.signal,
       });
 
-      const reader = res.body!.getReader();
+      if (!res.ok || !res.body) {
+        setErrorMsg({ title: "Execution failed", detail: `Backend returned HTTP ${res.status}` });
+        setUiState("error");
+        return;
+      }
+
+      const reader = res.body.getReader();
       const decoder = new TextDecoder();
+      let sseBuffer = "";
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
-        const text = decoder.decode(value);
-        const lines = text.split("\n");
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split("\n");
+        sseBuffer = lines.pop() ?? "";
 
         for (const line of lines) {
           if (!line.startsWith("data: ")) continue;
@@ -134,7 +171,6 @@ export default function AppManagerPage() {
               if (next[idx]) {
                 next[idx] = { status: payload.status, message: payload.message, detail: payload.detail };
               }
-              // mark next as active if this one just finished
               if (payload.status === "done" && next[idx + 1]?.status === "pending") {
                 next[idx + 1] = { ...next[idx + 1], status: "active" };
               }
@@ -143,9 +179,9 @@ export default function AppManagerPage() {
           }
 
           if (payload.type === "done") {
+            gotTerminal = true;
             setDoneMsg(payload.message);
             setUiState("done");
-            // Auto-reset after 2.5s — returns to input
             setTimeout(() => {
               setUiState("idle");
               setIntent(null);
@@ -153,19 +189,36 @@ export default function AppManagerPage() {
               setSteps([]);
               setDoneMsg("");
               setTimeout(() => inputRef.current?.focus(), 50);
-            }, 2500);
+            }, 3000);
           }
 
           if (payload.type === "error") {
+            gotTerminal = true;
             setErrorMsg({ title: payload.message, detail: payload.detail });
             setUiState("error");
+            return;
           }
         }
       }
-    } catch {
+
+      if (!gotTerminal) {
+        setErrorMsg({ title: "Stream interrupted", detail: "The operation stream closed before finishing." });
+        setUiState("error");
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
       setErrorMsg({ title: "Connection lost", detail: "ALOA agent stopped responding." });
       setUiState("error");
+    } finally {
+      execAbortRef.current = null;
     }
+  }
+
+  function handleAbortExecution() {
+    execAbortRef.current?.abort();
+    handleReset();
   }
 
   function handleCancel() {
@@ -360,17 +413,28 @@ export default function AppManagerPage() {
         {(uiState === "executing" || uiState === "done") && (
           <div className="bg-white/[0.02] border border-white/[0.08] rounded-2xl overflow-hidden">
             {/* Status bar */}
-            <div className="px-5 py-4 border-b border-white/[0.06] flex items-center gap-3">
-              {uiState === "executing" ? (
-                <>
-                  <div className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
-                  <span className="text-sm text-neutral-400">Running...</span>
-                </>
-              ) : (
-                <>
-                  <div className="w-2 h-2 rounded-full bg-green-400 shrink-0" />
-                  <span className="text-sm text-neutral-400">Complete</span>
-                </>
+            <div className="px-5 py-4 border-b border-white/[0.06] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                {uiState === "executing" ? (
+                  <>
+                    <div className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
+                    <span className="text-sm text-neutral-400">Running...</span>
+                  </>
+                ) : (
+                  <>
+                    <div className="w-2 h-2 rounded-full bg-green-400 shrink-0" />
+                    <span className="text-sm text-neutral-400">Complete</span>
+                  </>
+                )}
+              </div>
+              {uiState === "executing" && (
+                <button
+                  type="button"
+                  onClick={handleAbortExecution}
+                  className="text-xs text-neutral-400 hover:text-white border border-white/10 hover:border-white/25 rounded-lg px-2.5 py-1 transition-colors"
+                >
+                  Cancel
+                </button>
               )}
             </div>
 

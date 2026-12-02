@@ -3,10 +3,60 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import DeviceStatusBadge from "@/components/DeviceStatusBadge";
 
 import { API_BASE_URL } from "@/lib/api";
 
 const API = API_BASE_URL;
+
+interface SseEventPayload {
+  type?: string;
+  message?: string;
+  detail?: string;
+  output?: string;
+  error_text?: string;
+  explanation?: string;
+  fix_file?: string;
+  diff?: DiffLine[];
+}
+
+async function consumeSseStream(
+  res: Response,
+  onEvent: (ev: SseEventPayload) => void
+): Promise<void> {
+  if (!res.body) throw new Error("Response stream unavailable.");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+
+  const processChunks = (chunks: string[]) => {
+    for (const chunk of chunks) {
+      for (const rawLine of chunk.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) continue;
+        try {
+          onEvent(JSON.parse(jsonStr) as SseEventPayload);
+        } catch {
+          // ignore malformed SSE frame
+        }
+      }
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const parts = buf.split(/\r?\n\r?\n/);
+    buf = parts.pop() || "";
+    processChunks(parts);
+  }
+  if (buf.trim()) {
+    processChunks([buf]);
+  }
+}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface FileNode {
@@ -81,7 +131,7 @@ function DiffView({ diff, fixFile, onAccept, onReject, applied, rejected }: {
           <span style={{ color: "#f43f5e" }}>−{removed}</span>
         </span>
       </div>
-      <div style={{ fontFamily: "monospace", fontSize: "0.76rem", lineHeight: "1.9", maxHeight: 280, overflowY: "auto" }}>
+      <div data-lenis-prevent className="aloa-inner-scroll" style={{ fontFamily: "monospace", fontSize: "0.76rem", lineHeight: "1.9", maxHeight: 280, overflowY: "auto", overscrollBehavior: "contain" }}>
         {diff.map((line, i) => {
           if (line.type === "hunk") return (
             <div key={i} style={{ padding: "2px 14px", background: "rgba(139,92,246,0.05)", color: "rgba(139,92,246,0.5)", fontSize: "0.68rem" }}>
@@ -126,7 +176,7 @@ function TermBlock({ lines, cmd }: { lines: string[]; cmd: string }) {
         {["#ff5f56","#febc2e","#27c93f"].map(c => <div key={c} style={{ width: 8, height: 8, borderRadius: "50%", background: c }} />)}
         <span style={{ marginLeft: 4, fontSize: "0.68rem", color: "rgba(255,255,255,0.2)", fontFamily: "monospace" }}>{cmd}</span>
       </div>
-      <div style={{ padding: "12px 16px", fontFamily: "monospace", fontSize: "0.76rem", lineHeight: 1.9, maxHeight: 200, overflowY: "auto" }}>
+      <div data-lenis-prevent className="aloa-inner-scroll" style={{ padding: "12px 16px", fontFamily: "monospace", fontSize: "0.76rem", lineHeight: 1.9, maxHeight: 200, overflowY: "auto", overscrollBehavior: "contain" }}>
         {lines.map((line, i) => {
           const isErr = /error|traceback|exception|failed|cannot/i.test(line);
           const isOk  = /running|serving|ready|compiled|success/i.test(line);
@@ -167,6 +217,18 @@ function ErrorCard({ errorType, file, message, trace, onFix }: {
   );
 }
 
+interface DirEntry {
+  name: string;
+  path: string;
+}
+
+interface DirListing {
+  current_path: string;
+  parent_path: string;
+  shortcuts: DirEntry[];
+  dirs: DirEntry[];
+}
+
 // ── Main page ─────────────────────────────────────────────────────────────────
 export default function CodeHealerPage() {
   const [loaded, setLoaded] = useState(false);
@@ -180,6 +242,16 @@ export default function CodeHealerPage() {
   const [inputVal, setInputVal] = useState("");
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState("");
+  const [pickerFilter, setPickerFilter] = useState("");
+  const [pickerListing, setPickerListing] = useState<DirListing>({
+    current_path: "",
+    parent_path: "",
+    shortcuts: [],
+    dirs: [],
+  });
 
   // diff pending apply tracking
   const [, setPendingDiffMsgId] = useState<number | null>(null);
@@ -188,6 +260,7 @@ export default function CodeHealerPage() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const pickerListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -208,11 +281,46 @@ export default function CodeHealerPage() {
     });
   }, []);
 
+  const getCompanionSessionId = () =>
+    typeof window !== "undefined" ? localStorage.getItem("aloa_session_id") : null;
+
+  const openInPagePicker = useCallback(async (targetPath: string = "") => {
+    setPickerOpen(true);
+    setPickerLoading(true);
+    setPickerError("");
+    try {
+      const qs = targetPath ? `?path=${encodeURIComponent(targetPath)}` : "";
+      const res = await fetch(`${API}/api/code-healer/list-dirs${qs}`);
+      if (!res.ok) {
+        let detail = `Could not list directories (HTTP ${res.status})`;
+        try {
+          detail = (await res.json()).detail || detail;
+        } catch {
+          // keep default
+        }
+        setPickerError(detail);
+        return;
+      }
+      const data: DirListing = await res.json();
+      setPickerListing(data);
+      setPickerFilter("");
+      if (pickerListRef.current) {
+        pickerListRef.current.scrollTop = 0;
+      }
+    } catch {
+      setPickerError("Could not reach backend to list folders.");
+    } finally {
+      setPickerLoading(false);
+    }
+  }, []);
+
   // ── Browse folder ────────────────────────────────────────────────────────────
   const browseFolder = async () => {
     setPageError("");
     try {
-      const res = await fetch(`${API}/api/code-healer/browse-folder`);
+      const sid = getCompanionSessionId();
+      const qs = sid ? `?session_id=${encodeURIComponent(sid)}` : "";
+      const res = await fetch(`${API}/api/code-healer/browse-folder${qs}`);
       if (!res.ok) {
         setPageError("Could not open folder picker — make sure backend is running on port 8000.");
         return;
@@ -220,10 +328,13 @@ export default function CodeHealerPage() {
       const data = await res.json();
       if (data.path) {
         setFolderPath(data.path);
+      } else if (data.use_inpage_picker) {
+        await openInPagePicker("");
+      } else if (data.message || data.error) {
+        setPageError(data.message || data.error);
       }
-      // if cancelled (empty path), just do nothing silently
     } catch {
-      setPageError("Backend not reachable. Start it with: uvicorn backend.server:app --port 8000");
+      setPageError("Backend not reachable. Start ALOA backend on port 8000 or Connect Laptop.");
     }
   };
 
@@ -233,14 +344,21 @@ export default function CodeHealerPage() {
     setScanning(true);
     setPageError("");
     try {
+      const sid = getCompanionSessionId();
       const res = await fetch(`${API}/api/code-healer/scan`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folder: folderPath }),
+        body: JSON.stringify({ folder: folderPath, session_id: sid || undefined }),
       });
       if (!res.ok) {
-        const e = await res.json();
-        throw new Error(e.detail || "Scan failed");
+        let detail = "Scan failed";
+        try {
+          const e = await res.json();
+          detail = e.detail || detail;
+        } catch {
+          // keep fallback
+        }
+        throw new Error(detail);
       }
       const data: ScanResult = await res.json();
       setScanResult(data);
@@ -262,6 +380,10 @@ export default function CodeHealerPage() {
   // ── Run project ──────────────────────────────────────────────────────────────
   const runProject = useCallback(async (session: ScanResult, cmd: string) => {
     if (busy) return;
+    if (!cmd.trim()) {
+      addMsg(makeMsg("ai", { kind: "text", text: "No run command set yet — edit **Run command** in the left sidebar first (e.g. `python app.py` or `npm run dev`)." }));
+      return;
+    }
     setBusy(true);
     addMsg(makeMsg("user", { kind: "text", text: `Run the project` }));
 
@@ -275,44 +397,41 @@ export default function CodeHealerPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ folder: folderPath, run_command: cmd, session_id: session.session_id }),
       });
+      if (!res.ok) {
+        let detail = `Run failed (HTTP ${res.status})`;
+        try {
+          const errJson = await res.json();
+          detail = errJson.detail || detail;
+        } catch {
+          // keep status message
+        }
+        throw new Error(detail);
+      }
 
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
       let errorText = "";
       let success = false;
       const outputLines: string[] = [];
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const parts = buf.split("\n\n");
-        buf = parts.pop() || "";
-        for (const part of parts) {
-          if (!part.startsWith("data:")) continue;
-          const ev = JSON.parse(part.slice(5).trim());
-          if (ev.type === "step") {
-            outputLines.push(`▸ ${ev.message}`);
-          } else if (ev.type === "success") {
-            outputLines.push(...(ev.output || "").split("\n").filter(Boolean));
-            success = true;
-          } else if (ev.type === "error_found") {
-            outputLines.push(...(ev.output || "").split("\n").filter(Boolean));
-            errorText = ev.error_text || ev.output || "";
-          }
+      await consumeSseStream(res, (ev) => {
+        if (ev.type === "step") {
+          outputLines.push(`▸ ${ev.message || ""}`);
+        } else if (ev.type === "success") {
+          outputLines.push(...(ev.output || "").split("\n").filter(Boolean));
+          success = true;
+        } else if (ev.type === "error_found") {
+          outputLines.push(...(ev.output || "").split("\n").filter(Boolean));
+          errorText = ev.error_text || ev.output || "Execution failed.";
         }
-      }
+      });
 
       // Update the terminal message with real lines
       setMessages(prev => prev.map(m =>
         m.id === termMsg.id
-          ? { ...m, parts: [{ kind: "terminal" as const, lines: outputLines, cmd }] }
+          ? { ...m, parts: [{ kind: "terminal" as const, lines: outputLines.length ? outputLines : ["(no stdout/stderr output)"], cmd }] }
           : m
       ));
 
       if (errorText) {
-        // Parse error
         const errMatch = errorText.match(/(\w*Error|\w*Exception)/);
         const fileMatch = errorText.match(/File ["']?([^"'\n,]+\.(?:py|js|ts|rb|php))["']?,?\s*line\s*(\d+)/i);
         const msgLine = errorText.split("\n").find(l => /error:|exception:/i.test(l))?.trim()
@@ -323,7 +442,7 @@ export default function CodeHealerPage() {
           kind: "error_card",
           errorType: errMatch?.[0] || "Error",
           file: fileMatch ? `${fileMatch[1]} : ${fileMatch[2]}` : "",
-          message: msgLine.replace(/.*(?:Error|Exception):\s*/i, "").slice(0, 120),
+          message: msgLine.replace(/.*(?:Error|Exception):\s*/i, "").slice(0, 140),
           trace: errorText,
           raw: errorText,
         };
@@ -333,8 +452,8 @@ export default function CodeHealerPage() {
           { kind: "success", title: "No errors detected", detail: "Project ran cleanly. Anything else to fix?" }
         ));
       }
-    } catch {
-      addMsg(makeMsg("ai", { kind: "text", text: "Failed to run project. Check that the backend is running." }));
+    } catch (e: unknown) {
+      addMsg(makeMsg("ai", { kind: "text", text: e instanceof Error ? e.message : "Failed to run project. Check that the backend is running." }));
     } finally {
       setBusy(false);
     }
@@ -352,36 +471,33 @@ export default function CodeHealerPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ folder: folderPath, error_text: errorText, session_id: scanResult.session_id }),
       });
-
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const parts = buf.split("\n\n");
-        buf = parts.pop() || "";
-        for (const part of parts) {
-          if (!part.startsWith("data:")) continue;
-          const ev = JSON.parse(part.slice(5).trim());
-          if (ev.type === "fix_ready") {
-            const newMsg = makeMsg("ai",
-              { kind: "text", text: ev.explanation?.slice(0, 400) || "Found the issue — here's the fix:" },
-              { kind: "diff", fixFile: ev.fix_file, explanation: ev.explanation, diff: ev.diff }
-            );
-            addMsg(newMsg);
-            setPendingDiffMsgId(newMsg.id);
-          } else if (ev.type === "no_fix") {
-            addMsg(makeMsg("ai", { kind: "text", text: ev.message + "\n\n" + (ev.explanation || "") }));
-          } else if (ev.type === "error") {
-            addMsg(makeMsg("ai", { kind: "text", text: `Sorry — ${ev.message}` }));
-          }
+      if (!res.ok) {
+        let detail = `Fix request failed (HTTP ${res.status})`;
+        try {
+          const errJson = await res.json();
+          detail = errJson.detail || detail;
+        } catch {
+          // keep detail
         }
+        throw new Error(detail);
       }
-    } catch {
-      addMsg(makeMsg("ai", { kind: "text", text: "Failed to generate fix. Try again." }));
+
+      await consumeSseStream(res, (ev) => {
+        if (ev.type === "fix_ready" && ev.fix_file && ev.diff) {
+          const newMsg = makeMsg("ai",
+            { kind: "text", text: ev.explanation?.slice(0, 500) || "Found the issue — here's the fix:" },
+            { kind: "diff", fixFile: ev.fix_file, explanation: ev.explanation || "", diff: ev.diff }
+          );
+          addMsg(newMsg);
+          setPendingDiffMsgId(newMsg.id);
+        } else if (ev.type === "no_fix") {
+          addMsg(makeMsg("ai", { kind: "text", text: `${ev.message || ""}\n\n${ev.explanation || ""}` }));
+        } else if (ev.type === "error") {
+          addMsg(makeMsg("ai", { kind: "text", text: `Sorry — ${ev.message || "unknown error"}` }));
+        }
+      });
+    } catch (e: unknown) {
+      addMsg(makeMsg("ai", { kind: "text", text: e instanceof Error ? e.message : "Failed to generate fix. Try again." }));
     } finally {
       setBusy(false);
     }
@@ -401,7 +517,7 @@ export default function CodeHealerPage() {
       setAppliedMsgIds(prev => { const s = new Set(prev); s.add(msgId); return s; });
       addMsg(makeMsg("ai",
         { kind: "success", title: "Fix applied", detail: data.message },
-        { kind: "text", text: "Want me to run the project again to confirm it's fixed?" }
+        { kind: "action_row", actions: [{ label: "▶ Re-run to verify", id: "rerun", variant: "sky" }] }
       ));
       setPendingDiffMsgId(null);
     } catch (e: unknown) {
@@ -436,12 +552,26 @@ export default function CodeHealerPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: scanResult.session_id, message: text }),
       });
+      if (!res.ok) {
+        let detail = `Chat request failed (HTTP ${res.status})`;
+        try {
+          detail = (await res.json()).detail || detail;
+        } catch {
+          // keep default
+        }
+        addMsg(makeMsg("ai", { kind: "text", text: detail }));
+        return;
+      }
       const data = await res.json();
       const reply: string = data.reply || "";
 
-      // Check if AI returned a fix in the chat reply
-      if (reply.includes("FIX_FILE:") && reply.includes("FIXED_CODE:")) {
-        await askFix(text);
+      if (data.fix_ready && data.fix_file && data.diff) {
+        const newMsg = makeMsg("ai",
+          { kind: "text", text: data.explanation?.slice(0, 500) || "Here is the proposed fix:" },
+          { kind: "diff", fixFile: data.fix_file, explanation: data.explanation || "", diff: data.diff }
+        );
+        addMsg(newMsg);
+        setPendingDiffMsgId(newMsg.id);
       } else {
         addMsg(makeMsg("ai", { kind: "text", text: reply }));
       }
@@ -450,7 +580,21 @@ export default function CodeHealerPage() {
     } finally {
       setBusy(false);
     }
-  }, [inputVal, scanResult, busy, addMsg, runProject, runCmd, askFix]);
+  }, [inputVal, scanResult, busy, addMsg, runProject, runCmd]);
+
+  const handleSaveRunCmd = async () => {
+    setEditingCmd(false);
+    if (!scanResult || !runCmd.trim()) return;
+    try {
+      await fetch(`${API}/api/code-healer/update-run-command`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: scanResult.session_id, run_command: runCmd.trim() }),
+      });
+    } catch {
+      // runProject still sends runCmd directly
+    }
+  };
 
   const handleKey = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
@@ -501,6 +645,31 @@ export default function CodeHealerPage() {
             </div>
           </div>
         );
+      case "action_row":
+        return (
+          <div key={idx} style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
+            {part.actions.map((act) => (
+              <button
+                key={act.id}
+                onClick={() => act.id === "rerun" && scanResult && runProject(scanResult, runCmd)}
+                disabled={busy}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: 7,
+                  border: "1px solid rgba(56,189,248,0.28)",
+                  background: "rgba(56,189,248,0.12)",
+                  color: "#38bdf8",
+                  fontSize: "0.76rem",
+                  fontWeight: 700,
+                  cursor: busy ? "not-allowed" : "pointer",
+                  opacity: busy ? 0.5 : 1,
+                }}
+              >
+                {act.label}
+              </button>
+            ))}
+          </div>
+        );
       default:
         return null;
     }
@@ -532,7 +701,10 @@ export default function CodeHealerPage() {
           {/* Load card */}
           <div style={{ background: "#0f0f0f", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 16, padding: "28px 32px", width: "100%", maxWidth: 560, textAlign: "left", position: "relative", overflow: "hidden" }}>
             <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 1, background: "linear-gradient(90deg,transparent,rgba(56,189,248,0.3),transparent)" }} />
-            <div style={{ fontSize: "0.75rem", color: "rgba(255,255,255,0.35)", marginBottom: 10, letterSpacing: "0.05em" }}>Select your project folder</div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 10 }}>
+              <div style={{ fontSize: "0.75rem", color: "rgba(255,255,255,0.35)", letterSpacing: "0.05em" }}>Select your project folder</div>
+              <DeviceStatusBadge variant="dark" />
+            </div>
 
             {/* Browse button row */}
             <div style={{ display: "flex", gap: 10, alignItems: "stretch", marginBottom: 10 }}>
@@ -558,6 +730,7 @@ export default function CodeHealerPage() {
               type="text"
               value={folderPath}
               onChange={e => setFolderPath(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter" && folderPath.trim() && !scanning) loadProject(); }}
               placeholder="e.g. C:\Users\you\Projects\my-app"
               style={{
                 width: "100%", boxSizing: "border-box",
@@ -578,6 +751,127 @@ export default function CodeHealerPage() {
             </button>
           </div>
         </div>
+
+        {/* In-Page Dark Folder Browser Modal (used when native desktop dialog isn't reachable) */}
+        {pickerOpen && (
+          <div data-lenis-prevent style={{ position: "fixed", inset: 0, zIndex: 80, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+            <div style={{ width: "100%", maxWidth: 560, background: "#0f0f0f", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 16, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,0.7)" }}>
+              {/* Modal header */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 18px", borderBottom: "1px solid rgba(255,255,255,0.07)", background: "#141414" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "0.88rem", fontWeight: 700, color: "#fff" }}>
+                  <span>📁</span>
+                  <span>Select Project Folder</span>
+                </div>
+                <button onClick={() => setPickerOpen(false)} style={{ background: "transparent", border: "none", color: "rgba(255,255,255,0.5)", cursor: "pointer", fontSize: "1rem" }}>✕</button>
+              </div>
+
+              {/* Shortcuts bar */}
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", padding: "10px 16px", borderBottom: "1px solid rgba(255,255,255,0.06)", background: "#0b0b0b" }}>
+                <button
+                  onClick={() => openInPagePicker("")}
+                  style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.1)", background: !pickerListing.current_path ? "rgba(56,189,248,0.14)" : "#161616", color: !pickerListing.current_path ? "#38bdf8" : "rgba(255,255,255,0.65)", fontSize: "0.72rem", cursor: "pointer" }}
+                >
+                  💻 Drives
+                </button>
+                {pickerListing.shortcuts.map((sc) => (
+                  <button
+                    key={sc.path}
+                    onClick={() => openInPagePicker(sc.path)}
+                    style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.08)", background: pickerListing.current_path === sc.path ? "rgba(56,189,248,0.14)" : "#161616", color: pickerListing.current_path === sc.path ? "#38bdf8" : "rgba(255,255,255,0.65)", fontSize: "0.72rem", cursor: "pointer" }}
+                  >
+                    {sc.name}
+                  </button>
+                ))}
+              </div>
+
+              {/* Breadcrumb & Up + Quick Filter */}
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+                {pickerListing.current_path && (
+                  <button
+                    onClick={() => openInPagePicker(pickerListing.parent_path)}
+                    style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.1)", background: "#1a1a1a", color: "#fff", fontSize: "0.74rem", cursor: "pointer", flexShrink: 0 }}
+                  >
+                    ⬆ Up
+                  </button>
+                )}
+                <div style={{ flex: 1, fontFamily: "monospace", fontSize: "0.76rem", color: "#a5f3fc", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {pickerListing.current_path || "Select a drive or shortcut"}
+                </div>
+                <input
+                  type="text"
+                  value={pickerFilter}
+                  onChange={(e) => setPickerFilter(e.target.value)}
+                  placeholder="Filter…"
+                  style={{ width: 120, background: "#161616", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 6, padding: "4px 8px", fontSize: "0.72rem", color: "#fff", outline: "none" }}
+                />
+              </div>
+
+              {/* Folder list */}
+              <div
+                ref={pickerListRef}
+                data-lenis-prevent
+                className="aloa-inner-scroll"
+                style={{ maxHeight: 320, overflowY: "auto", overscrollBehavior: "contain", padding: 8 }}
+              >
+                {pickerLoading ? (
+                  <div style={{ padding: 24, textAlign: "center", fontSize: "0.8rem", color: "rgba(255,255,255,0.4)" }}>Loading folders…</div>
+                ) : pickerError ? (
+                  <div style={{ padding: 14, color: "#fb7185", fontSize: "0.78rem" }}>{pickerError}</div>
+                ) : (() => {
+                  const q = pickerFilter.trim().toLowerCase();
+                  const visible = q
+                    ? pickerListing.dirs.filter((d) => d.name.toLowerCase().includes(q))
+                    : pickerListing.dirs;
+                  if (visible.length === 0) {
+                    return <div style={{ padding: 24, textAlign: "center", fontSize: "0.78rem", color: "rgba(255,255,255,0.35)" }}>{q ? `No folders matching "${pickerFilter}"` : "No subfolders inside this folder."}</div>;
+                  }
+                  return visible.map((d) => (
+                    <button
+                      key={d.path}
+                      onClick={() => openInPagePicker(d.path)}
+                      style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", borderRadius: 8, border: "none", background: "transparent", color: "rgba(255,255,255,0.85)", fontSize: "0.82rem", textAlign: "left", cursor: "pointer" }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(56,189,248,0.1)"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                    >
+                      <span>📁</span>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{d.name}</span>
+                    </button>
+                  ));
+                })()}
+              </div>
+
+              {/* Footer */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "12px 16px", borderTop: "1px solid rgba(255,255,255,0.07)", background: "#0a0a0a" }}>
+                <button
+                  onClick={() => setPickerOpen(false)}
+                  style={{ padding: "8px 14px", borderRadius: 8, border: "1px solid rgba(255,255,255,0.12)", background: "transparent", color: "rgba(255,255,255,0.65)", fontSize: "0.78rem", cursor: "pointer" }}
+                >
+                  Cancel
+                </button>
+                <button
+                  disabled={!pickerListing.current_path}
+                  onClick={() => {
+                    if (pickerListing.current_path) {
+                      setFolderPath(pickerListing.current_path);
+                      setPickerOpen(false);
+                    }
+                  }}
+                  style={{ padding: "8px 18px", borderRadius: 8, border: "none", background: pickerListing.current_path ? "#38bdf8" : "rgba(56,189,248,0.25)", color: "#000", fontSize: "0.8rem", fontWeight: 700, cursor: pickerListing.current_path ? "pointer" : "not-allowed" }}
+                >
+                  ✓ Select This Folder
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <style>{`
+          .aloa-inner-scroll { scrollbar-width: thin !important; scrollbar-color: rgba(255,255,255,0.25) transparent !important; }
+          .aloa-inner-scroll::-webkit-scrollbar { display: block !important; width: 6px !important; height: 6px !important; }
+          .aloa-inner-scroll::-webkit-scrollbar-track { background: transparent !important; }
+          .aloa-inner-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.22) !important; border-radius: 999px !important; }
+          .aloa-inner-scroll::-webkit-scrollbar-thumb:hover { background: rgba(56,189,248,0.5) !important; }
+        `}</style>
         <Footer />
       </div>
     );
@@ -624,7 +918,7 @@ export default function CodeHealerPage() {
 
           {/* File tree */}
           <div style={{ padding: "12px 16px 6px", fontSize: "0.63rem", textTransform: "uppercase", letterSpacing: "0.1em", color: "rgba(255,255,255,0.2)" }}>Files</div>
-          <div style={{ flex: 1, overflowY: "auto", padding: "0 8px 12px" }}>
+          <div data-lenis-prevent className="aloa-inner-scroll" style={{ flex: 1, overflowY: "auto", overscrollBehavior: "contain", padding: "0 8px 12px" }}>
             {scanResult?.file_tree.map((node, i) => (
               <div key={i} style={{
                 display: "flex", alignItems: "center", gap: 5,
@@ -649,7 +943,7 @@ export default function CodeHealerPage() {
                 <div style={{ display: "flex", gap: 6 }}>
                   <input value={runCmd} onChange={e => setRunCmd(e.target.value)}
                     style={{ flex: 1, background: "#1a1a1a", border: "1px solid rgba(56,189,248,0.3)", borderRadius: 5, padding: "4px 8px", fontSize: "0.74rem", fontFamily: "monospace", color: "#10b981", outline: "none" }} />
-                  <button onClick={() => setEditingCmd(false)} style={{ padding: "4px 8px", borderRadius: 5, border: "none", background: "#38bdf8", color: "#000", fontSize: "0.7rem", fontWeight: 700, cursor: "pointer" }}>OK</button>
+                  <button onClick={handleSaveRunCmd} style={{ padding: "4px 8px", borderRadius: 5, border: "none", background: "#38bdf8", color: "#000", fontSize: "0.7rem", fontWeight: 700, cursor: "pointer" }}>OK</button>
                 </div>
               ) : (
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -684,7 +978,7 @@ export default function CodeHealerPage() {
           </div>
 
           {/* Messages */}
-          <div style={{ flex: 1, overflowY: "auto", padding: "24px", display: "flex", flexDirection: "column", gap: 20 }}>
+          <div data-lenis-prevent className="aloa-inner-scroll" style={{ flex: 1, overflowY: "auto", overscrollBehavior: "contain", padding: "24px", display: "flex", flexDirection: "column", gap: 20 }}>
             {messages.map(msg => (
               <div key={msg.id} style={{ display: "flex", alignItems: "flex-start", gap: 12, flexDirection: msg.role === "user" ? "row-reverse" : "row" }}>
                 {/* Avatar */}
@@ -759,7 +1053,14 @@ export default function CodeHealerPage() {
         </div>
       </div>
 
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+      <style>{`
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .aloa-inner-scroll { scrollbar-width: thin !important; scrollbar-color: rgba(255,255,255,0.25) transparent !important; }
+        .aloa-inner-scroll::-webkit-scrollbar { display: block !important; width: 6px !important; height: 6px !important; }
+        .aloa-inner-scroll::-webkit-scrollbar-track { background: transparent !important; }
+        .aloa-inner-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.22) !important; border-radius: 999px !important; }
+        .aloa-inner-scroll::-webkit-scrollbar-thumb:hover { background: rgba(56,189,248,0.5) !important; }
+      `}</style>
     </div>
   );
 }

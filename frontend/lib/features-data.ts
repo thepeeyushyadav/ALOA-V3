@@ -339,7 +339,7 @@ export const FEATURES: Feature[] = [
     safety:
       "Capture only runs while Exam Pilot is active and can be stopped with the stop hotkey.",
     tech: ["mss", "OpenCV", "pytesseract", "Gemini"],
-    available: false,
+    available: true,
   },
   {
     slug: "code-healer",
@@ -543,7 +543,7 @@ export const FEATURES: Feature[] = [
       "Hugging Face",
       "OpenRouter",
     ],
-    available: false,
+    available: true,
   },
   {
     slug: "resume-engine",
@@ -604,7 +604,7 @@ export const FEATURES: Feature[] = [
     ],
     safety: "Profiles are saved locally on your machine as JSON.",
     tech: ["Gemini", "PyPDF2", "WeasyPrint", "pdfkit"],
-    available: false,
+    available: true,
   },
   {
     slug: "aloa-radar",
@@ -670,9 +670,9 @@ export const FEATURES: Feature[] = [
       "BeautifulSoup",
       "Hacker News API",
       "Dev.to API",
-      "Reddit JSON",
-      "PyPI JSON",
+      "Google News RSS",
+      "PyPI & npm API",
     ],
-    available: false,
+    available: true,
   },
 ];

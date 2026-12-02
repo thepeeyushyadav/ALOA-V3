@@ -45,7 +45,7 @@ export default function StartBlock({
             href={`/get-started/${slug}`}
             className="inline-flex items-center gap-2 bg-white text-black text-sm font-medium rounded-full px-6 py-3 hover:bg-neutral-200 transition-colors active:scale-[0.98]"
           >
-            <span>Launch module</span>
+            <span>Start module</span>
             <ArrowRight size={14} />
           </Link>
         ) : (

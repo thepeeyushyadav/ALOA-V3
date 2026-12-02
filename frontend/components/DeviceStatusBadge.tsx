@@ -72,6 +72,9 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
         setHostname(data.hostname || "Windows PC");
         setIsOpen(false);
         setPairingCode("");
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("aloa-device-status-changed"));
+        }
       } else {
         setError(data.error || "Invalid or expired pairing code.");
       }
@@ -87,6 +90,9 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
     setIsPaired(false);
     setHostname("");
     setIsOpen(false);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("aloa-device-status-changed"));
+    }
   };
 
   return (
