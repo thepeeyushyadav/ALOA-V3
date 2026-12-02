@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { GitFork, ExternalLink } from "lucide-react";
 
 // ── Link group data ───────────────────────────────────────────────────────────
@@ -13,8 +14,8 @@ const productLinks = [
 const resourceLinks = [
   { label: "Documentation", href: "/docs" },
   { label: "GitHub Repo", href: "https://github.com/thepeeyushyadav/THE-ALOA" },
-  { label: "Changelog", href: "#" },
-  { label: "Support", href: "#" },
+  { label: "Privacy Policy", href: "/privacy-policy" },
+  { label: "Terms of Service", href: "/terms-of-service" },
 ];
 
 const connectLinks = [
@@ -38,14 +39,23 @@ function LinkGroup({
       <ul className="space-y-3">
         {links.map((link) => (
           <li key={link.label}>
-            <a
-              href={link.href}
-              target={link.href.startsWith("http") ? "_blank" : undefined}
-              rel={link.href.startsWith("http") ? "noopener noreferrer" : undefined}
-              className="text-sm text-neutral-400 hover:text-white transition-colors duration-200"
-            >
-              {link.label}
-            </a>
+            {link.href.startsWith("/") ? (
+              <Link
+                href={link.href}
+                className="text-sm text-neutral-400 hover:text-white transition-colors duration-200"
+              >
+                {link.label}
+              </Link>
+            ) : (
+              <a
+                href={link.href}
+                target={link.href.startsWith("http") ? "_blank" : undefined}
+                rel={link.href.startsWith("http") ? "noopener noreferrer" : undefined}
+                className="text-sm text-neutral-400 hover:text-white transition-colors duration-200"
+              >
+                {link.label}
+              </a>
+            )}
           </li>
         ))}
       </ul>
@@ -108,10 +118,30 @@ export default function Footer() {
         </div>
 
         {/* ── Bottom bar ────────────────────────────────────────────── */}
-        <div className="mt-16 pt-8 border-t border-neutral-800">
+        <div className="mt-16 pt-8 border-t border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <p className="text-sm text-neutral-500">
             © 2026 ALOA V3. All Rights Reserved.
           </p>
+          <div className="flex flex-wrap items-center gap-6 text-sm">
+            <Link
+              href="/privacy-policy"
+              className="text-neutral-400 hover:text-white transition-colors duration-200"
+            >
+              Privacy Policy
+            </Link>
+            <Link
+              href="/terms-of-service"
+              className="text-neutral-400 hover:text-white transition-colors duration-200"
+            >
+              Terms of Service
+            </Link>
+            <a
+              href="mailto:hello.aloav3@gmail.com"
+              className="text-neutral-400 hover:text-white transition-colors duration-200"
+            >
+              Support
+            </a>
+          </div>
         </div>
       </div>
     </footer>
