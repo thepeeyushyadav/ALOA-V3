@@ -55,10 +55,10 @@ def test_system_doctor_paired_scan_includes_real_junk_and_insight(monkeypatch):
     monkeypatch.setattr(
         device_manager,
         "get_agent_for_session",
-        lambda sid: {"agent_id": "agent_1", "hostname": "My-Laptop", "os": "Windows", "online": True} if sid == "sess_1" else None,
+        lambda sid, user_id=None: {"agent_id": "agent_1", "hostname": "My-Laptop", "os": "Windows", "online": True} if sid == "sess_1" else None,
     )
 
-    async def fake_dispatch(sid, action, payload, timeout_sec=15):
+    async def fake_dispatch(sid, action, payload, timeout_sec=15, user_id=None):
         return {
             "success": True,
             "result": {
