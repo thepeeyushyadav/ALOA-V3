@@ -5,9 +5,23 @@ import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 
-import { API_BASE_URL } from "@/lib/api";
+import { API_BASE_URL, authorizedFetch } from "@/lib/api";
 
 const API = API_BASE_URL;
+
+async function downloadProtectedNotesPdf(pdfFile: string) {
+  const res = await authorizedFetch(`${API}/api/youtube-notes/download/${encodeURIComponent(pdfFile)}`);
+  if (!res.ok) return;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = pdfFile;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 type UIState = "idle" | "generating" | "done" | "error";
@@ -317,14 +331,13 @@ export default function YouTubeNotesPage() {
               </div>
               <div className="flex gap-2 shrink-0">
                 {result.pdf_file && (
-                  <a
-                    href={`${API}/api/youtube-notes/download/${result.pdf_file}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => void downloadProtectedNotesPdf(result.pdf_file!)}
                     className="bg-sky-400 text-black font-semibold text-sm rounded-xl px-4 py-2.5 hover:bg-sky-300 transition-colors flex items-center gap-2"
                   >
                     ⬇ Download PDF
-                  </a>
+                  </button>
                 )}
               </div>
             </div>
@@ -399,14 +412,13 @@ export default function YouTubeNotesPage() {
                       Regenerate
                     </button>
                     {item.pdf_file && (
-                      <a
-                        href={`${API}/api/youtube-notes/download/${item.pdf_file}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        type="button"
+                        onClick={() => void downloadProtectedNotesPdf(item.pdf_file!)}
                         className="text-[11px] text-sky-400 border border-sky-400/20 bg-sky-400/[0.06] rounded-lg px-3 py-1.5 hover:bg-sky-400/10 transition-colors"
                       >
                         ⬇ PDF
-                      </a>
+                      </button>
                     )}
                   </div>
                 </div>

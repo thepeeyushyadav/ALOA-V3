@@ -2,13 +2,15 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { Laptop, CheckCircle2, AlertCircle, X, Download } from "lucide-react";
-import { API_BASE_URL } from "@/lib/api";
+import { API_BASE_URL, authorizedFetch } from "@/lib/api";
+import { useAuth } from "@/components/auth/AuthProvider";
 
 export interface DeviceStatusBadgeProps {
   variant?: "light" | "dark";
 }
 
 export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadgeProps) {
+  const { user, loading: authLoading } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [isPaired, setIsPaired] = useState(false);
   const [hostname, setHostname] = useState<string>("");
@@ -16,23 +18,30 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Initialize or retrieve browser session ID
-  const getSessionId = () => {
-    if (typeof window === "undefined") return "";
+  // Initialize or retrieve user-isolated browser session ID
+  const getSessionId = useCallback(() => {
+    if (typeof window === "undefined" || !user) return "";
     let sid = localStorage.getItem("aloa_session_id");
-    if (!sid) {
-      sid = "sess_" + Math.random().toString(36).substring(2, 12);
+    const owner = localStorage.getItem("aloa_session_owner");
+    if (!sid || (owner && owner !== user.id)) {
+      sid = `sess_${user.id.slice(0, 8)}_${Math.random().toString(36).substring(2, 10)}`;
       localStorage.setItem("aloa_session_id", sid);
+      localStorage.setItem("aloa_session_owner", user.id);
+      localStorage.setItem(`aloa_session_id_${user.id}`, sid);
     }
     return sid;
-  };
+  }, [user]);
 
   // Poll device connection status
   const checkStatus = useCallback(async () => {
+    if (authLoading || !user) {
+      setIsPaired(false);
+      return;
+    }
     const sid = getSessionId();
     if (!sid) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/api/device/status?session_id=${sid}`);
+      const res = await authorizedFetch(`${API_BASE_URL}/api/device/status?session_id=${encodeURIComponent(sid)}`);
       if (res.ok) {
         const data = await res.json();
         if (data.online) {
@@ -45,7 +54,7 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
     } catch {
       // offline / unreachable
     }
-  }, []);
+  }, [authLoading, user, getSessionId]);
 
   useEffect(() => {
     checkStatus();
@@ -55,19 +64,19 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
 
   const handlePair = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pairingCode.trim()) return;
+    if (!pairingCode.trim() || !user) return;
     setError(null);
     setLoading(true);
 
     const sid = getSessionId();
     try {
-      const res = await fetch(`${API_BASE_URL}/api/device/pair`, {
+      const res = await authorizedFetch(`${API_BASE_URL}/api/device/pair`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: sid, code: pairingCode.trim() }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setIsPaired(true);
         setHostname(data.hostname || "Windows PC");
         setIsOpen(false);
@@ -76,7 +85,7 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
           window.dispatchEvent(new Event("aloa-device-status-changed"));
         }
       } else {
-        setError(data.error || "Invalid or expired pairing code.");
+        setError(data.detail || data.error || "Invalid or expired pairing code.");
       }
     } catch {
       setError("Failed to connect to backend server. Please try again.");
@@ -87,6 +96,9 @@ export default function DeviceStatusBadge({ variant = "dark" }: DeviceStatusBadg
 
   const handleDisconnect = () => {
     localStorage.removeItem("aloa_session_id");
+    if (user) {
+      localStorage.removeItem(`aloa_session_id_${user.id}`);
+    }
     setIsPaired(false);
     setHostname("");
     setIsOpen(false);
