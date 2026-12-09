@@ -21,6 +21,8 @@ const resourceLinks = [
 const connectLinks = [
   { label: "LinkedIn", href: "https://www.linkedin.com/in/piyush-pal-751067306/" },
   { label: "GitHub", href: "https://github.com/thepeeyushyadav" },
+  { label: "Personal Portfolio", href: "https://www.piyushpal.com/" },
+  { label: "Technical Blog", href: "https://thepiyushpal.blogspot.com/" },
   { label: "Email", href: "mailto:hello.aloav3@gmail.com" },
 ];
 
