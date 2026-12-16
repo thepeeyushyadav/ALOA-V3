@@ -5,7 +5,7 @@ import LegalDocumentShell, { type LegalTocItem } from "@/components/legal/LegalD
 export const metadata: Metadata = {
   title: "Terms of Service — ALOA V3 (Autonomous Laptop Operating Agent)",
   description:
-    "Terms of Service governing access to ALOA V3, Companion Agent desktop execution permissions, AI output limitations, academic integrity, and open-source licensing.",
+    "Terms of Service governing access to ALOA V3, Companion Agent desktop execution permissions, AI output limitations, academic integrity, and licensing disclosures.",
   alternates: {
     canonical: "https://www.aloav3.com/terms-of-service",
   },
@@ -53,7 +53,7 @@ export default function TermsOfServicePage() {
       title="Terms of Service"
       subtitle="Clear responsibilities, automation risks, academic integrity rules, and technical boundaries governing your use of the ALOA V3 web application, API backend, and local Companion Agent."
       effectiveDate="December 2, 2026"
-      lastUpdated="December 2, 2026"
+      lastUpdated="December 16, 2026"
       counterpartLabel="Privacy Policy"
       counterpartHref="/privacy-policy"
       toc={TOC}
@@ -102,13 +102,19 @@ export default function TermsOfServicePage() {
           3. Academic and Experimental Nature of the Project
         </h2>
         <p>
-          ALOA V3 was designed and built as a{" "}
-          <strong>B.Tech Computer Science and Engineering major academic project</strong> at{" "}
-          <strong>Medi-Caps University, Indore, India</strong>. It is{" "}
-          <strong>not</strong> offered by a registered commercial corporation, startup entity, or
-          managed enterprise vendor. Medi-Caps University does not own, endorse, certify, guarantee,
-          or accept liability for ALOA V3, its live deployment, or user outcomes. Features are
-          provided as experimental engineering tooling that may change or behave unpredictably.
+          ALOA V3 is created, maintained, and intended to be independently operated by{" "}
+          <strong>Piyush Pal</strong> (published as <strong>ALOA V3</strong> at{" "}
+          <a href="https://aloav3.com" className="text-sky-400 hover:underline">
+            https://aloav3.com
+          </a>
+          ). It originated in connection with a{" "}
+          <strong>B.Tech Computer Science and Engineering major academic project</strong>{" "}
+          submission at <strong>Medi-Caps University, Indore, India</strong>. ALOA V3 is{" "}
+          <strong>not</strong> offered by a registered commercial corporation or managed
+          enterprise vendor, and Medi-Caps University does not own, operate, endorse, certify,
+          guarantee, or accept liability for ALOA V3, its live deployment, or user outcomes.
+          Features are provided as evolving engineering software that may change or behave
+          unpredictably.
         </p>
       </section>
 
@@ -265,13 +271,19 @@ export default function TermsOfServicePage() {
           14. Intellectual Property and Open-Source Licensing
         </h2>
         <p>
-          As stated in the project <code>README.md</code>, the ALOA V3 source repository is documented
-          by its student authors (Piyush Solanki, Mayank Sahu, and Piyush Pal, Copyright (c) 2026)
-          as licensed under the <strong>MIT License</strong>, while no standalone root{" "}
-          <code>LICENSE</code> file is currently present in the codebase. Open-source dependencies
-          and integrated third-party libraries remain licensed under their respective copyright terms.
-          These Terms grant you no ownership right in ALOA V3&apos;s branding, visual assets, or
-          third-party trademarks.
+          <strong>ALOA V3</strong> is created, maintained, and intended to be independently
+          operated by <strong>Piyush Pal</strong> (published under <strong>ALOA V3</strong>).
+          Future releases are transitioning toward proprietary licensing terms{" "}
+          <strong>pending formal contributor and institutional rights clearance</strong>, and no
+          standalone root <code>LICENSE</code> file has been activated in the repository yet.
+          Historical public documentation and release <code>v3.0.0</code> referenced the{" "}
+          <strong>MIT License</strong> and listed historical copyright{" "}
+          <code>(c) 2026 Piyush Solanki, Mayank Sahu, Piyush Pal</code>; previously validly
+          granted MIT permissions for prior public releases are not represented as revoked, and
+          historical copyright acknowledgments remain preserved pending formal rights clearance.
+          Open-source dependencies and integrated third-party libraries remain licensed under
+          their respective copyright terms. These Terms grant you no ownership right in ALOA
+          V3&apos;s branding, original visual assets, or third-party trademarks.
         </p>
       </section>
 
@@ -298,12 +310,13 @@ export default function TermsOfServicePage() {
           16. Service Availability and Modifications
         </h2>
         <p>
-          As an academic and experimental hosted deployment built on free-tier cloud infrastructure,
-          ALOA V3 offers no service level agreement (SLA), uptime guarantee, or guaranteed permanent
-          retention. Ephemeral execution workspaces on the backend host are cleared automatically on
-          restarts or workspace cleanup; while supported notes, resumes, Radar preferences, and
-          sanitized histories persist in Supabase, you remain responsible for maintaining your own
-          offline copies and Git backups. Maintainers may modify, place under maintenance, reset, or
+          As an experimental hosted deployment originally initiated during an academic project and
+          currently built on free-tier cloud infrastructure, ALOA V3 offers no service level
+          agreement (SLA), uptime guarantee, or guaranteed permanent retention. Ephemeral execution
+          workspaces on the backend host are cleared automatically on restarts or workspace cleanup;
+          while supported notes, resumes, Radar preferences, and sanitized histories persist in
+          Supabase, you remain responsible for maintaining your own offline copies and Git backups.
+          The creator and maintainer (Piyush Pal) may modify, place under maintenance, reset, or
           discontinue modules or public endpoints at any time without prior notice.
         </p>
       </section>
@@ -337,8 +350,8 @@ export default function TermsOfServicePage() {
           NON-INFRINGEMENT, ACCURACY, OR SYSTEM SAFETY.
         </p>
         <p>
-          TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE PROJECT MAINTAINERS AND
-          CONTRIBUTORS SHALL NOT BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR
+          TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE PROJECT CREATOR, MAINTAINER, AND
+          HISTORICAL CONTRIBUTORS SHALL NOT BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR
           EXEMPLARY DAMAGES, DATA LOSS, DEVICE MALFUNCTION, CODE REGRESSION, ACADEMIC PENALTY, OR
           THIRD-PARTY CLOUD CHARGES ARISING FROM YOUR USE OR INABILITY TO USE ALOA V3, EVEN IF
           ADVISED OF THE POSSIBILITY OF SUCH DAMAGES. Nothing in these Terms excludes liability or
@@ -382,8 +395,11 @@ export default function TermsOfServicePage() {
         </h2>
         <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-5 text-sm space-y-1.5">
           <p className="text-white font-medium">ALOA V3 — Autonomous Laptop Operating Agent</p>
+          <p className="text-neutral-300">
+            Creator &amp; Maintainer: Piyush Pal (Publisher: ALOA V3)
+          </p>
           <p className="text-neutral-400">
-            Academic Project: B.Tech CSE Major Project, Medi-Caps University, Indore, India
+            Academic Origin: Originally submitted as a B.Tech CSE Major Project, Medi-Caps University, Indore, India
           </p>
           <p className="text-neutral-300">
             Official Website:{" "}

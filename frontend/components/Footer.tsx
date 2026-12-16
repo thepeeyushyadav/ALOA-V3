@@ -122,7 +122,7 @@ export default function Footer() {
         {/* ── Bottom bar ────────────────────────────────────────────── */}
         <div className="mt-16 pt-8 border-t border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <p className="text-sm text-neutral-500">
-            © 2026 ALOA V3. All Rights Reserved.
+            © 2026 ALOA V3 — Created &amp; Maintained by Piyush Pal. All Rights Reserved.
           </p>
           <div className="flex flex-wrap items-center gap-6 text-sm">
             <Link

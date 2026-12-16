@@ -48,7 +48,7 @@ export default function PrivacyPolicyPage() {
       title="Privacy Policy"
       subtitle="A transparent technical disclosure of how ALOA V3 accesses, processes, stores, and transmits your data across web authentication, Google OAuth, the local Windows Companion Agent, and connected AI or cloud providers."
       effectiveDate="December 2, 2026"
-      lastUpdated="December 2, 2026"
+      lastUpdated="December 16, 2026"
       counterpartLabel="Terms of Service"
       counterpartHref="/terms-of-service"
       toc={TOC}
@@ -63,10 +63,12 @@ export default function PrivacyPolicyPage() {
           <a href="https://www.aloav3.com" className="text-sky-400 hover:underline">
             https://www.aloav3.com
           </a>
-          , is an academic software and automation platform built as a{" "}
-          <strong>B.Tech Computer Science and Engineering major academic project</strong> by student
-          developers at <strong>Medi-Caps University, Indore, Madhya Pradesh, India</strong>. ALOA V3
-          is not a registered company or commercial corporation, and Medi-Caps University neither
+          , is created, maintained, and intended to be independently operated by{" "}
+          <strong>Piyush Pal</strong> (published under <strong>ALOA V3</strong>). It
+          originated in connection with a{" "}
+          <strong>B.Tech Computer Science and Engineering major academic project</strong>{" "}
+          submission at <strong>Medi-Caps University, Indore, Madhya Pradesh, India</strong>. ALOA
+          V3 is not a registered company or commercial corporation, and Medi-Caps University neither
           owns, operates, certifies, nor assumes legal responsibility for the live public deployment.
         </p>
         <p>
@@ -550,7 +552,7 @@ export default function PrivacyPolicyPage() {
               </a>{" "}
               from the email address associated with your account specifying whether you want
               profile data corrected, exported, or your Supabase account and cascading user records
-              deleted. Student maintainers handle requests manually on a best-effort basis; deletion
+              deleted. The project maintainer handles requests manually on a best-effort basis; deletion
               removes data controlled by ALOA V3 but cannot recall data already sent to third-party
               AI APIs, GitHub repositories, Render, or Vercel.
             </li>
@@ -575,7 +577,8 @@ export default function PrivacyPolicyPage() {
           and keeping privileged secrets out of frontend bundles.
         </p>
         <p>
-          However, ALOA V3 is an academic/experimental software system running on free-tier cloud
+          However, ALOA V3 is an experimental software system originally initiated as an academic
+          project and running on free-tier cloud
           infrastructure without formal enterprise certifications (such as SOC 2 or ISO 27001), and no
           web platform or local execution agent can guarantee absolute security. If we become aware
           of a confirmed unauthorized breach affecting stored user records, we will notify affected
@@ -627,8 +630,11 @@ export default function PrivacyPolicyPage() {
         </p>
         <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-5 text-sm space-y-1.5">
           <p className="text-white font-medium">ALOA V3 — Autonomous Laptop Operating Agent</p>
+          <p className="text-neutral-300">
+            Creator &amp; Maintainer: Piyush Pal (Publisher: ALOA V3)
+          </p>
           <p className="text-neutral-400">
-            Academic Project Origin: B.Tech CSE Major Project, Medi-Caps University, Indore, India
+            Academic Origin: Originally submitted as a B.Tech CSE Major Project, Medi-Caps University, Indore, India
           </p>
           <p className="text-neutral-300">
             Website:{" "}

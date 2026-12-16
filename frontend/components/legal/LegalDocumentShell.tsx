@@ -114,10 +114,10 @@ export default function LegalDocumentShell({
             </div>
             <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3">
               <p className="text-[11px] uppercase tracking-wider text-neutral-500">
-                Project Origin
+                Creator &amp; Maintainer
               </p>
               <p className="mt-1 text-sm font-medium text-neutral-200">
-                B.Tech CSE Major Project, Medi-Caps University, Indore
+                Piyush Pal · Origin: Medi-Caps University Project
               </p>
             </div>
             <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3">

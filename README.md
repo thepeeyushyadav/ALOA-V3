@@ -25,6 +25,7 @@
     <img src="https://img.shields.io/badge/Supabase-Auth%20%7C%20PostgreSQL%20%7C%20Storage-3ECF8E?style=flat-square&logo=supabase&logoColor=black" alt="Supabase" />
     <img src="https://img.shields.io/badge/Brevo-Custom%20SMTP-0B996E?style=flat-square" alt="Brevo SMTP" />
     <img src="https://img.shields.io/badge/Medi--Caps%20University-B.Tech%20CSE%20(AI)%20%E2%80%A2%202023--2027-F59E0B?style=flat-square" alt="Medi-Caps University Academic Project" />
+    <img src="https://img.shields.io/badge/License-Proprietary%20(Pending%20Rights%20Clearance)-D97706?style=flat-square" alt="License: Proprietary (Pending Rights Clearance)" />
   </p>
 
   <p>
@@ -130,7 +131,7 @@ ALOA V3 organizes **10 modular automation slots**, integrating persistent Supaba
 - **Private File Isolation:** Uploaded PDFs in `aloa-private` are restricted by owner folder policies, `5 MB` max size, and `application/pdf` MIME rules.
 - **Credential & Path Hygiene:** GitHub PATs are stripped from cloned `.git/config` files; regex redaction removes detected tokens, Bearer headers, API keys, and local user paths before persisting operation history; workspace routes enforce canonical root containment (`os.path.realpath`).
 - **Session & Device Isolation:** Paired Companion sessions bind strictly to the authenticated Supabase `user_id`, use 5-minute single-use 6-character codes with per-session rate limiting, and clear browser pairing state cleanly on sign-out or account change.
-- **Safety Boundaries & Honest Scope:** Mutating Windows Companion commands execute via parameterized `shell=False` argument arrays with explicit GUI confirmation prompts (unless launched with `--no-ui`) and a protected OS process blocklist. ALOA V3 is an academic/experimental platform running on free-tier cloud services and does not claim formal compliance certifications or uptime SLAs; see the [Privacy Policy](https://www.aloav3.com/privacy-policy) and [Terms of Service](https://www.aloav3.com/terms-of-service) for full disclosures.
+- **Safety Boundaries & Honest Scope:** Mutating Windows Companion commands execute via parameterized `shell=False` argument arrays with explicit GUI confirmation prompts (unless launched with `--no-ui`) and a protected OS process blocklist. ALOA V3 is an experimental software platform originally initiated as an academic project, running on free-tier cloud services without formal compliance certifications or uptime SLAs; see the [Privacy Policy](https://www.aloav3.com/privacy-policy) and [Terms of Service](https://www.aloav3.com/terms-of-service) for full disclosures.
 
 ---
 
@@ -196,144 +197,36 @@ python -m aloa_agent.main --server ws://127.0.0.1:8000/ws/agent
 
 ---
 
-## Development Team & Academic Attribution
+## Creator, Maintainer & Academic History
 
-**THE ALOA V3** was collaboratively designed, architected, and engineered by three core developers from the **Department of Computer Science & Engineering (Specialization in Artificial Intelligence)** at **Medi-Caps University, Indore (M.P.), India**.
+**ALOA V3** (Publisher: **ALOA V3**, Website: [https://aloav3.com](https://aloav3.com)) is created and maintained by **Piyush Pal**, who declares independent development of the application and has transitioned the project to independent maintenance following completion of the academic major project examination.
 
 <div align="center">
-  <table width="100%" style="border-collapse: collapse; text-align: center;">
-    <thead>
-      <tr style="border-bottom: 2px solid #30363d;">
-        <th width="33.33%" align="center"><h3>1. Piyush Solanki</h3></th>
-        <th width="33.33%" align="center"><h3>2. Mayank Sahu</h3></th>
-        <th width="33.33%" align="center"><h3>3. Piyush Pal</h3></th>
-      </tr>
-    </thead>
-    <tbody>
-      <!-- ROW 1: Symmetrical Circular Avatars -->
-      <tr>
-        <td width="33.33%" align="center" valign="middle" style="padding: 16px;">
-          <img src="./assets/team/piyush-solanki.jpeg" width="130" height="130" style="border-radius: 50%; object-fit: cover; border: 3px solid #58a6ff;" alt="Piyush Solanki" />
-        </td>
-        <td width="33.33%" align="center" valign="middle" style="padding: 16px;">
-          <img src="./assets/team/mayank-sahu.jpeg" width="130" height="130" style="border-radius: 50%; object-fit: cover; border: 3px solid #58a6ff;" alt="Mayank Sahu" />
-        </td>
-        <td width="33.33%" align="center" valign="middle" style="padding: 16px;">
-          <img src="./assets/team/piyush-pal.jpg" width="130" height="130" style="border-radius: 50%; object-fit: cover; border: 3px solid #58a6ff;" alt="Piyush Pal" />
-        </td>
-      </tr>
-      <!-- ROW 2: Professional Role & Contribution -->
-      <tr>
-        <td width="33.33%" align="center" valign="top" style="padding: 6px 16px;">
-          <strong>Full-Stack &amp; AI Integration Developer</strong><br />
-          <span style="color: #8b949e; font-size: 13px;">Project Contribution: 33.33%</span>
-        </td>
-        <td width="33.33%" align="center" valign="top" style="padding: 6px 16px;">
-          <strong>System Automation &amp; Backend Developer</strong><br />
-          <span style="color: #8b949e; font-size: 13px;">Project Contribution: 33.33%</span>
-        </td>
-        <td width="33.33%" align="center" valign="top" style="padding: 6px 16px;">
-          <strong>AI &amp; Backend Developer</strong><br />
-          <span style="color: #8b949e; font-size: 13px;">Project Contribution: 33.33%</span>
-        </td>
-      </tr>
-      <!-- ROW 3: Academic Credentials Table -->
-      <tr>
-        <td width="33.33%" align="left" valign="top" style="padding: 12px 18px; font-size: 13px; line-height: 1.6;">
-          🎓 <strong>Enrollment:</strong> <code>EN23CS304045</code><br />
-          🆔 <strong>Scholar No:</strong> <code>2300395</code><br />
-          📚 <strong>Program:</strong> B.Tech – CSE (AI)<br />
-          🏛️ <strong>University:</strong> Medi-Caps University, Indore<br />
-          📅 <strong>Batch:</strong> 2023 – 2027
-        </td>
-        <td width="33.33%" align="left" valign="top" style="padding: 12px 18px; font-size: 13px; line-height: 1.6;">
-          🎓 <strong>Enrollment:</strong> <code>EN23CS304037</code><br />
-          🆔 <strong>Scholar No:</strong> <code>2302374</code><br />
-          📚 <strong>Program:</strong> B.Tech – CSE (AI)<br />
-          🏛️ <strong>University:</strong> Medi-Caps University, Indore<br />
-          📅 <strong>Batch:</strong> 2023 – 2027
-        </td>
-        <td width="33.33%" align="left" valign="top" style="padding: 12px 18px; font-size: 13px; line-height: 1.6;">
-          🎓 <strong>Enrollment:</strong> <code>EN23CS304044</code><br />
-          🆔 <strong>Scholar No:</strong> <code>2302214</code><br />
-          📚 <strong>Program:</strong> B.Tech – CSE (AI)<br />
-          🏛️ <strong>University:</strong> Medi-Caps University, Indore<br />
-          📅 <strong>Batch:</strong> 2023 – 2027
-        </td>
-      </tr>
-      <!-- ROW 4: Assigned Core Modules Header -->
-      <tr style="border-top: 1px solid #30363d;">
-        <th width="33.33%" align="center" style="padding: 8px 12px; font-size: 13px;">Assigned Core Modules</th>
-        <th width="33.33%" align="center" style="padding: 8px 12px; font-size: 13px;">Assigned Core Modules</th>
-        <th width="33.33%" align="center" style="padding: 8px 12px; font-size: 13px;">Assigned Core Modules</th>
-      </tr>
-      <!-- ROW 5: Assigned Core Modules List -->
-      <tr>
-        <td width="33.33%" align="left" valign="top" style="padding: 10px 18px; font-size: 13px; line-height: 1.6;">
-          • <strong>Feature 03:</strong> Under Maintenance (Unavailable)<br />
-          • <strong>Feature 04:</strong> YouTube Smart Notes<br />
-          • <strong>Feature 09:</strong> Resume Engine<br />
-          • <strong>Feature 10:</strong> ALOA Radar
-        </td>
-        <td width="33.33%" align="left" valign="top" style="padding: 10px 18px; font-size: 13px; line-height: 1.6;">
-          • <strong>Feature 01:</strong> App Manager<br />
-          • <strong>Feature 02:</strong> System Doctor<br />
-          • <strong>Feature 05:</strong> Exam Pilot<br />
-          • <strong>Core Subsystem:</strong> Windows Companion Agent
-        </td>
-        <td width="33.33%" align="left" valign="top" style="padding: 10px 18px; font-size: 13px; line-height: 1.6;">
-          • <strong>Feature 06:</strong> Code Healer<br />
-          • <strong>Feature 07:</strong> Cloud Healer<br />
-          • <strong>Feature 08:</strong> Auto-Deployer<br />
-          • <strong>Core Subsystem:</strong> Multi-Model AI Pipelines
-        </td>
-      </tr>
-      <!-- ROW 6: Verified Social & Professional Badges -->
-      <tr style="border-top: 1px solid #30363d;">
-        <td width="33.33%" align="center" valign="middle" style="padding: 14px;">
-          <a href="https://github.com/piyushsolanki8934" target="_blank"><img src="https://img.shields.io/badge/GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub" /></a>
-          <a href="https://www.linkedin.com/in/piyush-solanki-38850b2a5/" target="_blank"><img src="https://img.shields.io/badge/LinkedIn-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="LinkedIn" /></a>
-          <br /><br />
-          <a href="mailto:solankipiyush1946@gmail.com"><img src="https://img.shields.io/badge/Email-D14836?style=for-the-badge&logo=gmail&logoColor=white" alt="Email" /></a>
-        </td>
-        <td width="33.33%" align="center" valign="middle" style="padding: 14px;">
-          <a href="https://github.com/mayankksahuu" target="_blank"><img src="https://img.shields.io/badge/GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub" /></a>
-          <a href="https://www.linkedin.com/in/mayank-sahu-29644a2b0/" target="_blank"><img src="https://img.shields.io/badge/LinkedIn-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="LinkedIn" /></a>
-          <br /><br />
-          <a href="mailto:mayanksahu55074@gmail.com"><img src="https://img.shields.io/badge/Email-D14836?style=for-the-badge&logo=gmail&logoColor=white" alt="Email" /></a>
-        </td>
-        <td width="33.33%" align="center" valign="middle" style="padding: 14px;">
-          <a href="https://www.piyushpal.com/" target="_blank"><img src="https://img.shields.io/badge/Portfolio-piyushpal.com-4F46E5?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Portfolio" /></a>
-          <a href="https://github.com/thepeeyushyadav" target="_blank"><img src="https://img.shields.io/badge/GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub" /></a>
-          <br /><br />
-          <a href="https://www.linkedin.com/in/piyush-pal-751067306/" target="_blank"><img src="https://img.shields.io/badge/LinkedIn-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="LinkedIn" /></a>
-        </td>
-      </tr>
-    </tbody>
-  </table>
+  <img src="./assets/team/piyush-pal.jpg" width="130" height="130" style="border-radius: 50%; object-fit: cover; border: 3px solid #58a6ff;" alt="Piyush Pal" />
+  <h3>Piyush Pal</h3>
+  <strong>Creator &amp; Maintainer — ALOA V3</strong><br />
+  <br />
+  <a href="https://www.piyushpal.com/" target="_blank"><img src="https://img.shields.io/badge/Portfolio-piyushpal.com-4F46E5?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Portfolio" /></a>
+  <a href="https://github.com/thepeeyushyadav" target="_blank"><img src="https://img.shields.io/badge/GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub" /></a>
+  <a href="https://www.linkedin.com/in/piyush-pal-751067306/" target="_blank"><img src="https://img.shields.io/badge/LinkedIn-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="LinkedIn" /></a>
 </div>
 
----
+### Historical Academic Context
 
-### 🤝 Shared Engineering Responsibilities Matrix
-
-ALOA V3 is an integrated software platform. In addition to module ownership, all three engineers shared equal responsibility across system architecture, quality gates, and deployment:
-
-| Engineering Discipline | Implementation Scope & Core Activities | Contributors |
-| :--- | :--- | :---: |
-| **System Architecture & Protocols** | Design of the hybrid Edge-to-Desktop WebSocket tunnel, session pairing protocol, and SSE streaming pipeline | **All 3 Developers** |
-| **Code Review & Quality Gates** | Peer code reviews, strict typing validation with Pyright and TypeScript, and anti-pattern refactoring | **All 3 Developers** |
-| **End-to-End Testing & Verification**| Automated integration tests, cross-browser compatibility checks, and Windows OS regression tests | **All 3 Developers** |
-| **Security & Privacy Audits** | Air-gapped token governance, permission approval gates, and sandboxed execution verification | **All 3 Developers** |
-| **Production CI/CD Pipelines** | Vercel Edge configuration, Render YAML blueprint provisioning, and custom DNS domain routing | **All 3 Developers** |
-| **Project Documentation & Defense** | Technical whitepapers, architectural flowcharts, and major project presentations | **All 3 Developers** |
+- **Academic Submission Origin:** ALOA V3 was originally submitted as a **B.Tech Computer Science &amp; Engineering (Artificial Intelligence)** major academic project at **Medi-Caps University, Indore (M.P.), India** (Batch 2023–2027). Medi-Caps University does not own, operate, endorse, or assume liability for ALOA V3.
+- **Historical Repository &amp; Academic Participation:** Earlier academic project documentation and repository history record participation by **Piyush Solanki** (`piyushsolanki8934`, initial repository upload commit `3834578` on April 21, 2026) and **Mayank Sahu** (`mayankksahuu`, initial `README.md` commit `3e5caae` on April 22, 2026), alongside **Piyush Pal** (`thepeeyushyadav`, maintainer of commits from `v2.0.0` through `v3.0.0` and `HEAD`).
 
 ---
 
 ## Contact & License
 
-- **Official Website:** [https://www.aloav3.com](https://www.aloav3.com)
-- **Inquiries & Support:** [hello.aloav3@gmail.com](mailto:hello.aloav3@gmail.com)
-- **Issues & Releases:** [GitHub Repository](https://github.com/thepeeyushyadav/ALOA-V3) · [Issues](https://github.com/thepeeyushyadav/ALOA-V3/issues)
+- **Publisher &amp; Product:** ALOA V3 (Creator &amp; Maintainer: **Piyush Pal**)
+- **Official Website:** [https://aloav3.com](https://aloav3.com) ([https://www.aloav3.com](https://www.aloav3.com))
+- **Inquiries, Support &amp; Licensing:** [hello.aloav3@gmail.com](mailto:hello.aloav3@gmail.com)
+- **Issues &amp; Releases:** [GitHub Repository](https://github.com/thepeeyushyadav/ALOA-V3) · [Issues](https://github.com/thepeeyushyadav/ALOA-V3/issues)
 
-Documented under the **MIT License** (Copyright © 2026 Piyush Solanki, Mayank Sahu, Piyush Pal — Department of Computer Science & Engineering (AI), Medi-Caps University, Indore, M.P., India).
+### Licensing Status (Transition Pending Rights Clearance)
+
+- **Current Transition Status:** Future releases of **ALOA V3** are intended to transition to a **proprietary commercial license** under **Piyush Pal / ALOA V3**, **pending formal contributor and institutional rights clearance**. No standalone proprietary `LICENSE` file or unconditional sole-copyright license is activated on this repository until outstanding rights are cleared.
+- **Historical Licensing &amp; Copyright Acknowledgment:** Earlier documentation and public release `v3.0.0` referenced the **MIT License** and listed historical copyright `Copyright © 2026 Piyush Solanki, Mayank Sahu, Piyush Pal — Department of Computer Science & Engineering (AI), Medi-Caps University, Indore, M.P., India`. Previously validly granted MIT permissions for those prior public releases are **not** represented as revoked, and historical copyright acknowledgments remain preserved pending formal rights clearance.
+- **Public Repository &amp; Third-Party Dependencies:** Public visibility on GitHub permits viewing and forking strictly in accordance with GitHub's Terms of Service and does not grant commercial redistribution, sublicensing, or branding rights beyond applicable existing license grants. Integrated third-party libraries remain governed by their own respective licenses.
