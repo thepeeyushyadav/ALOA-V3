@@ -28,12 +28,28 @@ export const metadata: Metadata = {
     apple: [
       { url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
     ],
+    shortcut: ["/favicon.ico"],
   },
   openGraph: {
     title: "ALOA V3 — Autonomous Agent for Your Laptop",
     description:
       "ALOA bridges human intent with autonomous system-level execution — reading your commands, reasoning across a resilient multi-model backbone, and acting directly on your machine.",
     type: "website",
+    images: [
+      {
+        url: "/images/Logo/aloa-v3-logo-dark.png",
+        width: 1920,
+        height: 1080,
+        alt: "ALOA V3 — Autonomous Laptop Operating Agent",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "ALOA V3 — Autonomous Agent for Your Laptop",
+    description:
+      "ALOA V3 is an autonomous AI agent that reads your commands, reasons through a resilient multi-model backbone, and executes directly on your machine.",
+    images: ["/images/Logo/aloa-v3-logo-dark.png"],
   },
 };
 

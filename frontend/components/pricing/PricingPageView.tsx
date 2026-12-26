@@ -257,24 +257,39 @@ export default function PricingPageView() {
               />
             </div>
 
-            {/* ── Top Bar: Back to Home (Glassmorphic) ── */}
+            {/* ── Top Bar: Brand + Back to Home (Glassmorphic) ── */}
             <div className="relative z-20 px-6 sm:px-10 pt-6 sm:pt-8 flex items-center justify-between">
-              <Link
-                href="/"
-                style={{
-                  backgroundColor: "rgba(255, 255, 255, 0.15)",
-                  backdropFilter: "blur(10px)",
-                  WebkitBackdropFilter: "blur(10px)",
-                  border: "1px solid rgba(255, 255, 255, 0.25)",
-                }}
-                className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-white hover:bg-[rgba(255,255,255,0.22)] px-4 py-2 rounded-full transition-all duration-200 group shadow-sm"
-              >
-                <ArrowLeft
-                  size={15}
-                  className="group-hover:-translate-x-0.5 transition-transform"
-                />
-                <span>Back to Home</span>
-              </Link>
+              <div className="flex items-center gap-3">
+                <Link
+                  href="/"
+                  aria-label="ALOA V3 Home"
+                  className="inline-flex items-center justify-center rounded-full border border-white/25 bg-[#120024]/80 p-0.5 shadow-sm backdrop-blur-md transition-transform duration-200 hover:scale-105"
+                  style={{ width: 36, height: 36 }}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/images/Logo/aloa-v3-mark-dark.png"
+                    alt="ALOA V3"
+                    className="h-full w-full rounded-full object-cover"
+                  />
+                </Link>
+                <Link
+                  href="/"
+                  style={{
+                    backgroundColor: "rgba(255, 255, 255, 0.15)",
+                    backdropFilter: "blur(10px)",
+                    WebkitBackdropFilter: "blur(10px)",
+                    border: "1px solid rgba(255, 255, 255, 0.25)",
+                  }}
+                  className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-white hover:bg-[rgba(255,255,255,0.22)] px-4 py-2 rounded-full transition-all duration-200 group shadow-sm"
+                >
+                  <ArrowLeft
+                    size={15}
+                    className="group-hover:-translate-x-0.5 transition-transform"
+                  />
+                  <span>Back to Home</span>
+                </Link>
+              </div>
 
               <div className="hidden sm:flex items-center gap-2 text-xs text-white/90 font-medium">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />

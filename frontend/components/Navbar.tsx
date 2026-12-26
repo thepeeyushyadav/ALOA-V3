@@ -118,15 +118,15 @@ export default function Navbar({ variant }: NavbarProps) {
             <img
               src={
                 isDark
-                  ? "/images/Logo/aloa-v3-mark-light-transparent.png"
+                  ? "/images/Logo/aloa-v3-mark-dark-transparent.png"
                   : "/images/Logo/aloa-v3-mark-dark.png"
               }
               alt="ALOA V3"
               style={{
-                height: 35,
-                width: 35,
-                objectFit: "cover",
-                borderRadius: "50%",
+                height: 36,
+                width: 36,
+                objectFit: isDark ? "contain" : "cover",
+                borderRadius: isDark ? undefined : "50%",
               }}
             />
           </Link>

@@ -1,2 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080"><rect width="1920" height="1080" fill="#F5E9FF"/><g transform="translate(960 540) scale(2.7) translate(-336.5 -257)"><g fill="#8B3CAD"><path d="M332 104 H371 L302 225 H378 L352 156 L386 168 L460 318 H419 L394 252 H250 Z"/>
-<path d="M213 318 L240 270 H277 L250 318 Z"/></g><text x="336" y="398" text-anchor="middle" font-family="Montserrat, Poppins, sans-serif" font-weight="600" font-size="66" textLength="247" lengthAdjust="spacingAndGlyphs" fill="#4E1A7A" transform="rotate(-1.2 336 380)">ALOA V3</text></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <rect width="1920" height="1080" fill="#F5E9FF"/>
+  <g transform="translate(960 425) scale(0.88)">
+  <defs>
+    <linearGradient id="ll_grad" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#9729EB"/>
+      <stop offset="100%" stop-color="#6D14B8"/>
+    </linearGradient>
+    <linearGradient id="ll_shadow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#120024" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#120024" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="ll_rleg_clip">
+      <path d="M603 454 L679 278 L1006 981 L825 981 Z"/>
+    </clipPath>
+  </defs>
+  <g transform="translate(-636 -630)">
+    <!-- Left inner beveled depth face under crossbar & left leg -->
+    <path fill="#3E086E" d="M603 454 L487 683 L555 812 L409 981 L338 981 Z"/>
+    <!-- Shadow under crossbar onto left fold -->
+    <path fill="#120024" opacity="0.28" d="M418 819 L555 819 L520 855 L392 855 Z"/>
+    <!-- Right 'A' leg -->
+    <path fill="url(#ll_grad)" d="M603 454 L679 278 L1006 981 L825 981 Z"/>
+    <!-- Smooth drop shadow beneath crossbar bend, clipped strictly to right leg geometry -->
+    <path clip-path="url(#ll_rleg_clip)" fill="url(#ll_shadow)" d="M710 812 L920 770 L955 855 L745 876 Z"/>
+    <!-- Unified seamless front 'A' left leg + apex + crossbar-to-arrow silhouette -->
+    <path fill="url(#ll_grad)" d="M529 278 L679 278 L603 454 L487 683 L756 683 Q792 683 812 650 L911 475 L855 455 L1051 332 L1094 534 L1036 518 L901 761 C883 796 856 819 814 819 L419 819 L338 981 L178 981 Z"/>
+  </g>
+  </g>
+  <text x="960" y="925" text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-weight="700" font-size="148" letter-spacing="14" fill="#3B0B6E">ALOA V3</text>
+</svg>

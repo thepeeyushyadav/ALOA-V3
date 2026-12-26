@@ -78,12 +78,17 @@ export default function Footer() {
               we just make it slightly wider by keeping natural grid flow) */}
           <div className="lg:col-span-1">
             {/* Logo */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/images/Logo/aloa-v3-logo-light-transparent.png"
-              alt="ALOA V3"
-              style={{ height: 40, width: "auto", maxWidth: 180, objectFit: "contain" }}
-            />
+            <Link href="/" className="inline-flex items-center gap-3 group select-none">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/images/Logo/aloa-v3-mark-dark-transparent.png"
+                alt="ALOA V3"
+                className="h-9 w-9 object-contain transition-transform duration-200 group-hover:scale-105"
+              />
+              <span className="text-lg font-semibold tracking-tight text-white">
+                ALOA V3
+              </span>
+            </Link>
 
             {/* Tagline */}
             <p className="mt-3 text-sm text-neutral-500 max-w-xs leading-relaxed">
