@@ -16,6 +16,20 @@
     <a href="https://youtu.be/2GkvDYdWEqE"><img src="https://img.shields.io/badge/Demo-Watch%20Video-DC2626?style=for-the-badge&logo=youtube&logoColor=white" alt="Project Demo Video" /></a>
   </p>
 
+  <br />
+
+  <h3>Commercial AI Agent Skills</h3>
+
+  <p>
+    Independently packaged ALOA capabilities, now available on Agensi.
+  </p>
+
+  <p>
+    <a href="https://www.agensi.io/skills/vercel-render-deployment-and-build-fixes-aloa-deploy"><img src="https://img.shields.io/badge/ALOA%20Deploy-Buy%20on%20Agensi-7C3AED?style=for-the-badge&logo=rocket&logoColor=white" alt="ALOA Deploy — Vercel and Render Deployment and Build Fixes" /></a>
+    &nbsp;
+    <a href="https://www.agensi.io/skills/aloa-system-insights-system-diagnostics"><img src="https://img.shields.io/badge/ALOA%20System%20Insights-Buy%20on%20Agensi-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="ALOA System Insights — Windows System Diagnostics" /></a>
+  </p>
+
   <p>
     <img src="https://img.shields.io/badge/Next.js-14.2-000000?style=flat-square&logo=next.js&logoColor=white" alt="Next.js 14.2" />
     <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 18" />
